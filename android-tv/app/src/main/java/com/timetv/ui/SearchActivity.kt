@@ -1,4 +1,4 @@
-package com.koreplay.tv.ui
+package com.timetv.ui
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 
@@ -19,13 +19,13 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
-import com.koreplay.tv.R
-import com.koreplay.tv.data.MediaItem
-import com.koreplay.tv.data.TmdbRepository
-import com.koreplay.tv.ui.widgets.MediaCardView
-import com.koreplay.tv.ui.widgets.TvKeyboardView
-import com.koreplay.tv.ui.asFocusCard
-import com.koreplay.tv.ui.dp
+import com.timetv.R
+import com.timetv.data.MediaItem
+import com.timetv.data.TmdbRepository
+import com.timetv.ui.widgets.MediaCardView
+import com.timetv.ui.widgets.TvKeyboardView
+import com.timetv.ui.asFocusCard
+import com.timetv.ui.dp
 
 class SearchActivity : BaseTvActivity() {
 

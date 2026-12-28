@@ -1,11 +1,11 @@
-package com.koreplay.tv
+package com.timetv
 
 import android.app.Application
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
-import com.koreplay.tv.data.SettingsStore
+import com.timetv.data.SettingsStore
 
 class TimeTvApp : Application(), ImageLoaderFactory {
     override fun onCreate() {

@@ -1,4 +1,4 @@
-package com.koreplay.tv.ui
+package com.timetv.ui
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 
@@ -12,12 +12,12 @@ import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
-import com.koreplay.tv.R
-import com.koreplay.tv.data.SettingsStore
-import com.koreplay.tv.data.TmdbRepository
-import com.koreplay.tv.ui.widgets.TvKeyboardView
-import com.koreplay.tv.ui.asFocusCard
-import com.koreplay.tv.ui.dp
+import com.timetv.R
+import com.timetv.data.SettingsStore
+import com.timetv.data.TmdbRepository
+import com.timetv.ui.widgets.TvKeyboardView
+import com.timetv.ui.asFocusCard
+import com.timetv.ui.dp
 
 class SettingsActivity : BaseTvActivity() {
 

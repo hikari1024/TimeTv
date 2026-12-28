@@ -1,4 +1,4 @@
-package com.koreplay.tv.data
+package com.timetv.data
 
 data class MediaItem(
     val id: Int,

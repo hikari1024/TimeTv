@@ -1,4 +1,4 @@
-package com.koreplay.tv.ui.widgets
+package com.timetv.ui.widgets
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 
@@ -12,9 +12,9 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
-import com.koreplay.tv.R
-import com.koreplay.tv.ui.asFocusCard
-import com.koreplay.tv.ui.dp
+import com.timetv.R
+import com.timetv.ui.asFocusCard
+import com.timetv.ui.dp
 
 /** 遥控器方向键可操作的屏幕键盘，用于搜索与设置项输入 */
 class TvKeyboardView @JvmOverloads constructor(

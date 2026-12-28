@@ -1,4 +1,4 @@
-package com.koreplay.tv.ui.widgets
+package com.timetv.ui.widgets
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 
@@ -18,11 +18,11 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import coil.load
-import com.koreplay.tv.R
-import com.koreplay.tv.data.MediaItem
-import com.koreplay.tv.data.TmdbRepository
-import com.koreplay.tv.ui.dp
-import com.koreplay.tv.ui.roundCorners
+import com.timetv.R
+import com.timetv.data.MediaItem
+import com.timetv.data.TmdbRepository
+import com.timetv.ui.dp
+import com.timetv.ui.roundCorners
 
 /** Apple TV 风格全屏 Hero 轮播：高清横幅 + 渐隐遮罩 + 主操作按钮 */
 class HeroCarouselView @JvmOverloads constructor(

@@ -1,4 +1,4 @@
-package com.koreplay.tv.ui.widgets
+package com.timetv.ui.widgets
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 
@@ -14,14 +14,14 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.TextView
 import coil.load
-import com.koreplay.tv.R
-import com.koreplay.tv.data.CastMember
-import com.koreplay.tv.data.EpisodeInfo
-import com.koreplay.tv.data.TmdbRepository
-import com.koreplay.tv.ui.asFocusCard
-import com.koreplay.tv.ui.createFocusBorder
-import com.koreplay.tv.ui.dp
-import com.koreplay.tv.ui.roundCorners
+import com.timetv.R
+import com.timetv.data.CastMember
+import com.timetv.data.EpisodeInfo
+import com.timetv.data.TmdbRepository
+import com.timetv.ui.asFocusCard
+import com.timetv.ui.createFocusBorder
+import com.timetv.ui.dp
+import com.timetv.ui.roundCorners
 
 /** 高清剧照卡片 */
 class BackdropCardView @JvmOverloads constructor(

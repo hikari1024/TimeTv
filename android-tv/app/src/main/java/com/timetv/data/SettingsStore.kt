@@ -1,8 +1,8 @@
-package com.koreplay.tv.data
+package com.timetv.data
 
 import android.content.Context
 import android.content.SharedPreferences
-import com.koreplay.tv.BuildConfig
+import com.timetv.BuildConfig
 
 object SettingsStore {
     private const val PREF = "koreplay_tv_settings"

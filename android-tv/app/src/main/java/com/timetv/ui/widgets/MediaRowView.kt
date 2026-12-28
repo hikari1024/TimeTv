@@ -1,4 +1,4 @@
-package com.koreplay.tv.ui.widgets
+package com.timetv.ui.widgets
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 
@@ -10,11 +10,11 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
-import com.koreplay.tv.R
-import com.koreplay.tv.data.MediaItem
-import com.koreplay.tv.data.MediaRow
-import com.koreplay.tv.ui.dp
-import com.koreplay.tv.ui.enableTvFocusScroll
+import com.timetv.R
+import com.timetv.data.MediaItem
+import com.timetv.data.MediaRow
+import com.timetv.ui.dp
+import com.timetv.ui.enableTvFocusScroll
 
 class MediaRowView @JvmOverloads constructor(
     context: Context,

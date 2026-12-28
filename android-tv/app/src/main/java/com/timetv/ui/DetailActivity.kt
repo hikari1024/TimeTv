@@ -1,4 +1,4 @@
-package com.koreplay.tv.ui
+package com.timetv.ui
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 
@@ -21,22 +21,22 @@ import android.widget.TextView
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import coil.load
-import com.koreplay.tv.R
-import com.koreplay.tv.data.EpisodeInfo
-import com.koreplay.tv.data.MediaDetail
-import com.koreplay.tv.data.MediaItem
-import com.koreplay.tv.data.MediaRow
-import com.koreplay.tv.data.SettingsStore
-import com.koreplay.tv.data.TmdbRepository
-import com.koreplay.tv.ui.widgets.BackdropCardView
-import com.koreplay.tv.ui.widgets.CastCardView
-import com.koreplay.tv.ui.widgets.EpisodeCardView
-import com.koreplay.tv.ui.widgets.MediaRowView
-import com.koreplay.tv.ui.asFocusCard
-import com.koreplay.tv.ui.dp
-import com.koreplay.tv.ui.enableTvFocusScroll
-import com.koreplay.tv.ui.enableTvScrollContainer
-import com.koreplay.tv.ui.roundCorners
+import com.timetv.R
+import com.timetv.data.EpisodeInfo
+import com.timetv.data.MediaDetail
+import com.timetv.data.MediaItem
+import com.timetv.data.MediaRow
+import com.timetv.data.SettingsStore
+import com.timetv.data.TmdbRepository
+import com.timetv.ui.widgets.BackdropCardView
+import com.timetv.ui.widgets.CastCardView
+import com.timetv.ui.widgets.EpisodeCardView
+import com.timetv.ui.widgets.MediaRowView
+import com.timetv.ui.asFocusCard
+import com.timetv.ui.dp
+import com.timetv.ui.enableTvFocusScroll
+import com.timetv.ui.enableTvScrollContainer
+import com.timetv.ui.roundCorners
 
 class DetailActivity : BaseTvActivity() {
 

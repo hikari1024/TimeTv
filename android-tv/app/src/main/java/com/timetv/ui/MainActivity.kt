@@ -1,4 +1,4 @@
-package com.koreplay.tv.ui
+package com.timetv.ui
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 
@@ -15,18 +15,18 @@ import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.recyclerview.widget.RecyclerView
-import com.koreplay.tv.R
-import com.koreplay.tv.data.HomeData
-import com.koreplay.tv.data.MediaItem
-import com.koreplay.tv.data.MediaRow
-import com.koreplay.tv.data.SettingsStore
-import com.koreplay.tv.data.TmdbRepository
-import com.koreplay.tv.ui.widgets.HeroCarouselView
-import com.koreplay.tv.ui.widgets.MediaRowView
-import com.koreplay.tv.ui.widgets.TopNavBar
-import com.koreplay.tv.ui.asFocusCard
-import com.koreplay.tv.ui.dp
-import com.koreplay.tv.ui.enableTvScrollContainer
+import com.timetv.R
+import com.timetv.data.HomeData
+import com.timetv.data.MediaItem
+import com.timetv.data.MediaRow
+import com.timetv.data.SettingsStore
+import com.timetv.data.TmdbRepository
+import com.timetv.ui.widgets.HeroCarouselView
+import com.timetv.ui.widgets.MediaRowView
+import com.timetv.ui.widgets.TopNavBar
+import com.timetv.ui.asFocusCard
+import com.timetv.ui.dp
+import com.timetv.ui.enableTvScrollContainer
 
 class MainActivity : BaseTvActivity() {
 

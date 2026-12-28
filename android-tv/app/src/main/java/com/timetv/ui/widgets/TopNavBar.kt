@@ -1,4 +1,4 @@
-package com.koreplay.tv.ui.widgets
+package com.timetv.ui.widgets
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 
 import android.content.Context
@@ -8,8 +8,8 @@ import android.util.AttributeSet
 import android.view.Gravity
 import android.widget.LinearLayout
 import android.widget.TextView
-import com.koreplay.tv.R
-import com.koreplay.tv.ui.dp
+import com.timetv.R
+import com.timetv.ui.dp
 
 class TopNavBar @JvmOverloads constructor(
     context: Context,

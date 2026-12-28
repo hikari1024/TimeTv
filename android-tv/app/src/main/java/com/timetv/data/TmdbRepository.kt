@@ -1,4 +1,4 @@
-package com.koreplay.tv.data
+package com.timetv.data
 
 import android.os.Handler
 import android.os.Looper

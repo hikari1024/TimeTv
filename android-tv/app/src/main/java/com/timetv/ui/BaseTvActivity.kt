@@ -1,11 +1,11 @@
-package com.koreplay.tv.ui
+package com.timetv.ui
 
 import android.content.Intent
 import android.os.Bundle
 import android.view.KeyEvent
 import androidx.appcompat.app.AppCompatActivity
-import com.koreplay.tv.data.MediaItem
-import com.koreplay.tv.data.SettingsStore
+import com.timetv.data.MediaItem
+import com.timetv.data.SettingsStore
 
 abstract class BaseTvActivity : AppCompatActivity() {
 

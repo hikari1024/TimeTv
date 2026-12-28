@@ -12,11 +12,11 @@ val localProps = Properties().apply {
 val tmdbKey: String = localProps.getProperty("TMDB_API_KEY") ?: ""
 
 android {
-    namespace = "com.koreplay.tv"
+    namespace = "com.timetv"
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.koreplay.tv"
+        applicationId = "com.timetv"
         minSdk = 21
         targetSdk = 34
         versionCode = 1

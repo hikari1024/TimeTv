@@ -1,4 +1,4 @@
-package com.koreplay.tv.ui
+package com.timetv.ui
 
 import android.animation.ObjectAnimator
 import android.app.Activity
@@ -16,7 +16,7 @@ import android.widget.ScrollView
 import android.widget.Toast
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
-import com.koreplay.tv.R
+import com.timetv.R
 
 fun Context.dp(value: Float): Int =
     TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, resources.displayMetrics).toInt()

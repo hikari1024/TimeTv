@@ -1,4 +1,4 @@
-package com.koreplay.tv.ui
+package com.timetv.ui
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 
@@ -17,9 +17,9 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.VideoView
-import com.koreplay.tv.R
-import com.koreplay.tv.data.SettingsStore
-import com.koreplay.tv.ui.dp
+import com.timetv.R
+import com.timetv.data.SettingsStore
+import com.timetv.ui.dp
 
 class PlayerActivity : BaseTvActivity() {
 

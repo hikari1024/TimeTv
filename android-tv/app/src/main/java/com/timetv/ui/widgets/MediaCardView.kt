@@ -1,4 +1,4 @@
-package com.koreplay.tv.ui.widgets
+package com.timetv.ui.widgets
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 
@@ -13,13 +13,13 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.TextView
 import coil.load
-import com.koreplay.tv.R
-import com.koreplay.tv.data.MediaItem
-import com.koreplay.tv.data.TmdbRepository
-import com.koreplay.tv.ui.asFocusCard
-import com.koreplay.tv.ui.createFocusBorder
-import com.koreplay.tv.ui.dp
-import com.koreplay.tv.ui.roundCorners
+import com.timetv.R
+import com.timetv.data.MediaItem
+import com.timetv.data.TmdbRepository
+import com.timetv.ui.asFocusCard
+import com.timetv.ui.createFocusBorder
+import com.timetv.ui.dp
+import com.timetv.ui.roundCorners
 
 /**  Netflix / Apple TV 风格海报卡片：2:3 高清海报 + 焦点描边 + 标题/评分浮层 */
 class MediaCardView @JvmOverloads constructor(
