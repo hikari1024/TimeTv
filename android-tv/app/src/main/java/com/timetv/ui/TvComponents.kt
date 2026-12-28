@@ -56,6 +56,7 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -647,10 +648,13 @@ fun TvInputDialog(
                 .focusRequester(inputFocus)
                 .onFocusChanged { state ->
                     focused = state.isFocused
-                    if (state.isFocused) showTvIme(context, view)
+                    // 不在获焦瞬间弹输入法：TV 输入法（如搜狗 TV IME）会抢占方向键/返回键，
+                    // 导致遥控器无法在输入框与按钮间移动焦点。改为按 OK 才唤起。
                 }
-                .onKeyEvent { ev ->
-                    if (ev.type != KeyEventType.KeyDown) return@onKeyEvent false
+                // 用 onPreviewKeyEvent 在 BasicTextField/IME 之前截获方向键与 OK，
+                // 否则输入框内部会先消费按键，导致遥控器无法移到按钮行。
+                .onPreviewKeyEvent { ev ->
+                    if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                     when (ev.key) {
                         Key.Enter, Key.DirectionCenter -> {
                             showTvIme(context, view)

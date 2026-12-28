@@ -34,7 +34,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -165,10 +165,11 @@ fun SearchScreen(router: AppRouter) {
                         .focusRequester(inputFocus)
                         .onFocusChanged { state ->
                             inputFocused = state.isFocused
-                            if (state.isFocused) showIme()
+                            // 获焦不立即弹输入法，避免 TV IME 抢占方向键与返回键；按 OK 才唤起
                         }
-                        .onKeyEvent { ev ->
-                            if (ev.type != KeyEventType.KeyDown) return@onKeyEvent false
+                        // 在 BasicTextField/IME 之前截获，保证方向键可移出输入框
+                        .onPreviewKeyEvent { ev ->
+                            if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                             when (ev.key) {
                                 Key.Enter, Key.DirectionCenter -> {
                                     if (keyword.isNotBlank()) submit(keyword)
