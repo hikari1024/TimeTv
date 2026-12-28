@@ -178,7 +178,7 @@ fun HomeScreen(
                         .verticalScroll(homeScroll)
                         .focusGroup()
                         .focusRequester(contentFocus)
-                        .focusProperties { canFocus = active }
+                        .then(if (active) Modifier else Modifier.focusProperties { canFocus = false })
                         .padding(bottom = TvSafe.Bottom)
                 ) {
                     if (loaded.hero.isNotEmpty()) {

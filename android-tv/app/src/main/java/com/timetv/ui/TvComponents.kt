@@ -145,7 +145,8 @@ fun TvButton(
         onClick = onClick,
         modifier = modifier
             .then(if (focused) Modifier.focusRequester(focusRequester) else Modifier)
-            .focusProperties { canFocus = focusEnabled },
+            // 只在首页被覆盖时关闭焦点；激活时不额外写 canFocus，保持原本的焦点链。
+            .then(if (focusEnabled) Modifier else Modifier.focusProperties { canFocus = false }),
         enabled = enabled,
         shape = ButtonDefaults.shape(shape = TvFocus.SmallShape),
         colors = if (primary) {
@@ -188,7 +189,9 @@ fun TvCard(
     val focusEnabled = LocalTvFocusEnabled.current
     Card(
         onClick = onClick,
-        modifier = modifier.focusProperties { canFocus = focusEnabled },
+        modifier = modifier.then(
+            if (focusEnabled) Modifier else Modifier.focusProperties { canFocus = false }
+        ),
         shape = CardDefaults.shape(shape = shape),
         colors = TvFocus.cardColors(),
         scale = scale,
@@ -261,12 +264,12 @@ fun TvTopNav(
                         .padding(horizontal = 8.dp)
                         .focusRequester(requesters[index])
                         .focusProperties {
-                            canFocus = focusEnabled
                             // 显式左右映射：任何盒子上都能用左右键切换菜单
                             left = requesters.getOrNull(index - 1) ?: FocusRequester.Default
                             right = requesters.getOrNull(index + 1) ?: FocusRequester.Default
                         }
                         .onFocusChanged { focused = it.isFocused }
+                        .then(if (focusEnabled) Modifier else Modifier.focusProperties { canFocus = false })
                         .focusable()
                         .onKeyEvent { ev ->
                             if (ev.type == KeyEventType.KeyDown &&
@@ -488,7 +491,7 @@ fun TvMediaRow(
         LazyRow(
             modifier = Modifier
                 .fillMaxWidth()
-                .focusProperties { canFocus = focusEnabled }
+                .then(if (focusEnabled) Modifier else Modifier.focusProperties { canFocus = false })
                 .focusRestorer(),
             contentPadding = PaddingValues(
                 start = TvSafe.Horizontal,
