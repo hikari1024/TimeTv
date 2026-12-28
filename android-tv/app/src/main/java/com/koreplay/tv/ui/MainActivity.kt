@@ -117,15 +117,6 @@ class MainActivity : BaseTvActivity() {
         }
     }
 
-    override fun onResume() {
-        super.onResume()
-        val key = SettingsStore.apiKey()
-        if (key != keySnapshot) {
-            keySnapshot = key
-            loadTab(currentTab)
-        }
-    }
-
     private fun openTmdbSetup() {
         startActivity(Intent(this, SettingsActivity::class.java)
             .putExtra(SettingsActivity.EXTRA_OPEN_TMDB, true))
@@ -281,6 +272,12 @@ class MainActivity : BaseTvActivity() {
 
     override fun onResume() {
         super.onResume()
+        // 从设置页返回后若 Key 发生变化，自动重新拉取首页数据
+        val key = SettingsStore.apiKey()
+        if (key != keySnapshot) {
+            keySnapshot = key
+            loadTab(currentTab)
+        }
         if (::hero.isInitialized) hero.currentItem()?.let { updateHeroWatchlistButton(it) }
     }
 

@@ -61,3 +61,16 @@ cd android-tv
 | 详情页 ← → | 全屏剧照画廊切换 |
 | 播放页 OK / ← → / ↑ ↓ | 暂停播放 / ±10 秒 / ±60 秒 |
 
+### 首次使用：填写你自己的 TMDB API Key
+
+应用**不内置任何密钥**。首次启动会自动跳转到「设置 → TMDB API Key」的填写界面：
+
+1. 在 [themoviedb.org](https://www.themoviedb.org/settings/api) 免费申请 v3 API Key（32 位十六进制字符串）
+2. 用遥控器在屏幕键盘上输入，或直接用带键盘的遥控器 / `adb shell input text <key>` 输入
+3. 按「保存」：应用会先校验格式，再请求 TMDB `/3/configuration` 联网验证；网络不可达时也会先本地保存，恢复后自动重试
+4. 保存后返回首页即自动加载数据
+
+Key 只保存在设备本地 `SharedPreferences`，设置页以掩码（`••••••••abcd`）显示，编辑器支持「显示/隐藏」与「清除」；也支持通过 `local.properties` 的 `TMDB_API_KEY` 在构建期注入（用户填写的值优先）。
+
+> 合规说明：本项目仅使用 TMDB 提供的元数据与图片，不托管、不提供任何视频内容；播放源由用户自行配置。
+
