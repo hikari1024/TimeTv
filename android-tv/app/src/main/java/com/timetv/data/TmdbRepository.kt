@@ -64,6 +64,46 @@ object TmdbRepository {
         if (isAbsolute(it)) it else tmdbImageUrl("w342", it)
     }
 
+    /** TMDB 艺术字标题（透明 PNG / SVG） */
+    fun logoUrl(path: String?): String? = path?.trim()?.takeIf { it.isNotBlank() }?.let {
+        if (isAbsolute(it)) it
+        else tmdbImageUrl(if (SettingsStore.highQuality()) "original" else "w500", it)
+    }
+
+    private data class LogoCandidate(val path: String, val language: String, val width: Int)
+
+    private fun logoRank(language: String, primary: String): Int = when {
+        language.equals(primary, ignoreCase = true) -> 0
+        language.startsWith(primary, ignoreCase = true) -> 1
+        primary != "en" && language.startsWith("en", ignoreCase = true) -> 2
+        language.isBlank() -> 3
+        else -> 4
+    }
+
+    private fun pickLogo(logos: JSONArray?, language: String = SettingsStore.language()): String? {
+        if (logos == null) return null
+        val primary = language.substringBefore('-').lowercase()
+        val candidates = (0 until logos.length()).mapNotNull { i ->
+            val o = logos.optJSONObject(i) ?: return@mapNotNull null
+            val path = o.optString("file_path", "").ifBlank { return@mapNotNull null }
+            LogoCandidate(
+                path = path,
+                language = o.optString("iso_639_1", ""),
+                width = o.optInt("width", 0)
+            )
+        }
+        // 优先当前语言 Logo，其次英文，再其次无语言 Logo；同一档位取尺寸更大的。
+        return candidates.minWithOrNull(
+            compareBy<LogoCandidate>(
+                { logoRank(it.language, primary) },
+                { -it.width }
+            )
+        )?.path
+    }
+
+    private fun fetchLogoPath(type: String, id: Int): String? =
+        pickLogo(get("/$type/$id/images", "&include_image_language=zh,en,null").optJSONArray("logos"))
+
     private fun get(path: String, extraQuery: String = ""): JSONObject {
         val key = SettingsStore.apiKey()
         if (key.isBlank()) throw IllegalStateException("MISSING_API_KEY")
@@ -267,6 +307,7 @@ object TmdbRepository {
             val title = o.optString("title", "").ifBlank { o.optString("name", "") }
             val poster = o.optString("poster_path", "").ifBlank { null }
             val backdrop = o.optString("backdrop_path", "").ifBlank { null }
+            val logo = pickLogo(o.optJSONObject("images")?.optJSONArray("logos"))
             val item = MediaItem(
                 id = o.optInt("id", id),
                 mediaType = type,
@@ -280,7 +321,8 @@ object TmdbRepository {
                 popularity = o.optDouble("popularity", 0.0),
                 seasonCount = o.optInt("number_of_seasons", 0),
                 tmdbPosterPath = poster,
-                tmdbBackdropPath = backdrop
+                tmdbBackdropPath = backdrop,
+                tmdbLogoPath = logo
             )
 
             val genres = o.optJSONArray("genres")?.let { g ->
@@ -346,6 +388,7 @@ object TmdbRepository {
                 cast = cast,
                 videos = videos,
                 backdrops = backdrops.distinct(),
+                logoPath = logo,
                 seasons = seasons,
                 similar = similar
             )
@@ -409,6 +452,9 @@ object TmdbRepository {
      * 用于站源图缺失或加载失败时的兜底；不阻塞首页内容展示。
      */
     fun enrichHomeImages(data: HomeData, onItem: (MediaItem) -> Unit) {
+        fun heroIdentity(item: MediaItem): String =
+            "${item.siteKey}|${item.vodId}|${item.key}|${item.title}"
+        val heroKeys = data.hero.map(::heroIdentity).toSet()
         val selected = (data.hero + data.rows.flatMap { it.items.take(20) })
             .distinctBy { it.title }
             .filter { it.title.isNotBlank() }
@@ -421,10 +467,14 @@ object TmdbRepository {
                     if (match != null) {
                         val tmdbPoster = match.tmdbPosterPath ?: match.posterPath
                         val tmdbBackdrop = match.tmdbBackdropPath ?: match.backdropPath ?: tmdbPoster
+                        val logo = if (heroIdentity(item) in heroKeys) {
+                            runCatching { fetchLogoPath(match.mediaType, match.id) }.getOrNull()
+                        } else null
                         main.post {
                             onItem(item.copy(
                                 tmdbPosterPath = tmdbPoster,
-                                tmdbBackdropPath = tmdbBackdrop
+                                tmdbBackdropPath = tmdbBackdrop,
+                                tmdbLogoPath = logo ?: item.tmdbLogoPath
                             ))
                         }
                     }

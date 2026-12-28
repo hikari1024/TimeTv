@@ -142,10 +142,10 @@ object TvFocus {
 
     @ReadOnlyComposable
     @Composable
-    fun borderlessCardGlow() = CardDefaults.glow(
+    fun noGlow() = CardDefaults.glow(
         glow = Glow.None,
-        focusedGlow = Glow(Color(0x99000000), 20.dp),
-        pressedGlow = Glow(Color(0x99000000), 20.dp)
+        focusedGlow = Glow.None,
+        pressedGlow = Glow.None
     )
 
     fun borderlessCardScale(): CardScale = CardDefaults.scale(

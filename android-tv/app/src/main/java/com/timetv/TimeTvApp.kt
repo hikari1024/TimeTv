@@ -3,6 +3,7 @@ package com.timetv
 import android.app.Application
 import coil.ImageLoader
 import coil.ImageLoaderFactory
+import coil.decode.SvgDecoder
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.chaquo.python.Python
@@ -37,6 +38,7 @@ class TimeTvApp : Application(), ImageLoaderFactory {
                 .build()
         }
         .components {
+            add(SvgDecoder.Factory())
             add(ImageHeaderInterceptor())
         }
         .build()

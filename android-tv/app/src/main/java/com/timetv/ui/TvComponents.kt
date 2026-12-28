@@ -4,7 +4,15 @@ package com.timetv.ui
 
 import android.content.Context
 import android.view.inputmethod.InputMethodManager
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -48,9 +56,15 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -84,6 +98,8 @@ import androidx.tv.material3.Tab
 import androidx.tv.material3.TabRow
 import androidx.tv.material3.Text
 import coil.compose.AsyncImage
+import coil.compose.SubcomposeAsyncImage
+import coil.compose.SubcomposeAsyncImageContent
 import com.timetv.R
 import com.timetv.data.ImageResolver
 import com.timetv.data.MediaItem
@@ -164,6 +180,7 @@ fun TvCard(
     shape: RoundedCornerShape = TvFocus.Shape,
     border: androidx.tv.material3.CardBorder = TvFocus.cardBorder(),
     scale: androidx.tv.material3.CardScale = TvFocus.cardScale(),
+    useGlow: Boolean = true,
     content: @Composable ColumnScope.() -> Unit
 ) {
     Card(
@@ -173,7 +190,7 @@ fun TvCard(
         colors = TvFocus.cardColors(),
         scale = scale,
         border = border,
-        glow = TvFocus.cardGlow()
+        glow = if (useGlow) TvFocus.cardGlow() else TvFocus.noGlow()
     ) {
         content()
     }
@@ -186,8 +203,8 @@ fun TvCard(
  * `colorScheme.onSurface`（近白）铺满选中项，与我们的白色文字叠加成「白底白字」；
  * 且 TabRow 的左右焦点搜索依赖 horizontalScroll/selectableGroup，在部分盒子上会断链。
  *
- * 这里改为自绘 Row，显式声明 left/right 焦点映射：聚焦只抬升容器并提亮文字，
- * 选中项用红色文字标识，不再绘制外框；OK 才切页（左右键只移动焦点）。
+ * 这里改为自绘 Row，显式声明 left/right 焦点映射：聚焦时为白色边框 + 白色半透明底，
+ * 选中时为红色边框 + 红色半透明底；OK 才切页（左右键只移动焦点）。
  */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
@@ -224,6 +241,17 @@ fun TvTopNav(
             tabs.forEachIndexed { index, label ->
                 var focused by remember(index) { mutableStateOf(false) }
                 val selected = index == selectedIndex
+                val focusColor = Color.White
+                val borderColor = when {
+                    focused -> focusColor
+                    selected -> TvColors.Accent
+                    else -> Color.Transparent
+                }
+                val backgroundColor = when {
+                    focused -> focusColor.copy(alpha = 0.16f)
+                    selected -> TvColors.Accent.copy(alpha = 0.18f)
+                    else -> Color.Transparent
+                }
                 Box(
                     modifier = Modifier
                         .padding(horizontal = 8.dp)
@@ -244,11 +272,11 @@ fun TvTopNav(
                             } else false
                         }
                         .clip(TvFocus.SmallShape)
-                        .background(
-                            when {
-                                focused -> TvColors.Surface2
-                                else -> Color.Transparent
-                            }
+                        .background(backgroundColor, TvFocus.SmallShape)
+                        .border(
+                            width = if (focused || selected) 2.dp else 0.dp,
+                            color = borderColor,
+                            shape = TvFocus.SmallShape
                         )
                         .padding(horizontal = 20.dp, vertical = 10.dp),
                     contentAlignment = Alignment.Center
@@ -259,7 +287,7 @@ fun TvTopNav(
                         fontWeight = if (focused || selected) FontWeight.Bold else FontWeight.Medium,
                         color = when {
                             focused -> Color.White
-                            selected -> TvColors.AccentSoft
+                            selected -> Color.White
                             else -> TvColors.TextSecondary
                         }
                     )
@@ -337,7 +365,8 @@ fun TvPosterCard(
         modifier = modifier.width(width),
         shape = cardShape,
         border = if (borderless) TvFocus.borderlessCardBorder() else TvFocus.cardBorder(),
-        scale = if (borderless) TvFocus.borderlessCardScale() else TvFocus.cardScale()
+        scale = if (borderless) TvFocus.borderlessCardScale() else TvFocus.cardScale(),
+        useGlow = !borderless
     ) {
         Box(
             modifier = Modifier
@@ -523,20 +552,28 @@ fun TvHeroCarousel(
     val backdropChoice = ImageResolver.backdrop(item, SettingsStore.hasApiKey())
     val backdrop = TmdbRepository.backdropUrl(backdropChoice.primary, high = true)
     val fallbackBackdrop = TmdbRepository.backdropUrl(backdropChoice.fallback, high = true)
+    var focused by remember { mutableStateOf(false) }
+    val heroImageScale by animateFloatAsState(
+        targetValue = if (focused) 1.035f else 1f,
+        animationSpec = tween(220),
+        label = "heroImageFocusScale"
+    )
 
     Column(modifier = modifier.fillMaxWidth()) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(360.dp)
-                .padding(horizontal = TvSafe.Horizontal)
+                .height(400.dp)
         ) {
             TvCard(
                 onClick = { onSelect(item) },
                 modifier = Modifier
                     .fillMaxSize()
                     .then(if (heroFocus != null) Modifier.focusRequester(heroFocus) else Modifier)
-                    .onFocusChanged { if (it.isFocused) onFocused?.invoke() }
+                    .onFocusChanged {
+                        focused = it.isFocused
+                        if (it.isFocused) onFocused?.invoke()
+                    }
                     .navUpOnPreview(navUpFocus)
                     .onKeyEvent { ev ->
                         if (ev.type != KeyEventType.KeyDown) return@onKeyEvent false
@@ -553,16 +590,22 @@ fun TvHeroCarousel(
                             else -> false
                         }
                     },
-                shape = TvFocus.HeroShape,
+                shape = RoundedCornerShape(0.dp),
                 border = TvFocus.borderlessCardBorder(),
-                scale = CardDefaults.scale(focusedScale = 1.015f)
+                scale = CardDefaults.scale(scale = 1f, focusedScale = 1f, pressedScale = 1f),
+                useGlow = false
             ) {
                 Box(Modifier.fillMaxSize()) {
                     TvRemoteImage(
                         primaryUrl = backdrop,
                         fallbackUrl = fallbackBackdrop,
                         contentDescription = item.title,
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                scaleX = heroImageScale
+                                scaleY = heroImageScale
+                            }
                     )
                     Box(
                         Modifier
@@ -570,8 +613,8 @@ fun TvHeroCarousel(
                             .background(
                                 Brush.horizontalGradient(
                                     listOf(
-                                        Color(0xF207090D),
-                                        Color(0xB307090D),
+                                        Color(0xE607090D),
+                                        Color(0x9907090D),
                                         Color.Transparent
                                     )
                                 )
@@ -580,17 +623,10 @@ fun TvHeroCarousel(
                     Column(
                         modifier = Modifier
                             .align(Alignment.BottomStart)
-                            .fillMaxWidth(0.62f)
-                            .padding(horizontal = 28.dp, vertical = 26.dp)
+                            .fillMaxWidth(0.66f)
+                            .padding(horizontal = TvSafe.Horizontal, vertical = 30.dp)
                     ) {
-                        Text(
-                            text = item.title,
-                            fontSize = 34.sp,
-                            fontWeight = FontWeight.Black,
-                            color = TvColors.TextPrimary,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        HeroArtworkTitle(item)
                         Spacer(Modifier.height(8.dp))
                         val meta = buildList {
                             if (item.year.isNotBlank()) add(item.year)
@@ -635,6 +671,46 @@ fun TvHeroCarousel(
             }
         }
     }
+}
+
+/** 首页 Hero 标题：优先显示 TMDB 艺术字 Logo，无 Key、无 Logo 或加载失败时回退到纯文本 */
+@Composable
+private fun HeroArtworkTitle(item: MediaItem) {
+    val logoUrl = TmdbRepository.logoUrl(item.tmdbLogoPath)
+    if (logoUrl == null) {
+        HeroFallbackTitle(item)
+        return
+    }
+    SubcomposeAsyncImage(
+        model = logoUrl,
+        contentDescription = item.title,
+        contentScale = ContentScale.Fit,
+        alignment = Alignment.BottomStart,
+        modifier = Modifier.width(440.dp).height(112.dp),
+        loading = {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomStart) {
+                HeroFallbackTitle(item)
+            }
+        },
+        error = {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomStart) {
+                HeroFallbackTitle(item)
+            }
+        },
+        success = { SubcomposeAsyncImageContent() }
+    )
+}
+
+@Composable
+private fun HeroFallbackTitle(item: MediaItem) {
+    Text(
+        text = item.title,
+        fontSize = 34.sp,
+        fontWeight = FontWeight.Black,
+        color = TvColors.TextPrimary,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -903,8 +979,52 @@ fun TvMessageDialog(
 
 @Composable
 fun TvLoading(text: String = "正在加载…") {
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+    val transition = rememberInfiniteTransition(label = "loading")
+    val rotation by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 950, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "loadingRotation"
+    )
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(TvColors.Bg),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(18.dp)
+        ) {
+            Canvas(modifier = Modifier.size(52.dp)) {
+                val strokeWidth = 4.5.dp.toPx()
+                val inset = strokeWidth / 2f
+                val arcSize = Size(size.width - strokeWidth, size.height - strokeWidth)
+                val arcTopLeft = Offset(inset, inset)
+                drawArc(
+                    color = TvColors.Divider.copy(alpha = 0.55f),
+                    startAngle = 0f,
+                    sweepAngle = 360f,
+                    useCenter = false,
+                    topLeft = arcTopLeft,
+                    size = arcSize,
+                    style = Stroke(width = strokeWidth)
+                )
+                rotate(rotation) {
+                    drawArc(
+                        color = TvColors.Accent,
+                        startAngle = -90f,
+                        sweepAngle = 250f,
+                        useCenter = false,
+                        topLeft = arcTopLeft,
+                        size = arcSize,
+                        style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
+                    )
+                }
+            }
             Text(text, fontSize = 20.sp, color = TvColors.TextSecondary)
         }
     }
@@ -922,6 +1042,7 @@ fun TvStateBox(
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .background(TvColors.Bg)
             .padding(horizontal = TvSafe.Horizontal),
         contentAlignment = Alignment.Center
     ) {

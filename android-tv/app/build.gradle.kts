@@ -108,6 +108,7 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.tv:tv-material:1.0.1")
     implementation("io.coil-kt:coil-compose:2.6.0")
+    implementation("io.coil-kt:coil-svg:2.6.0")
     // QuickJS 使用纯 Java 绑定与 NDK 预编译 32 位 so，不引入 Kotlin 版本冲突。
     implementation("io.github.taoweiji.quickjs:quickjs-android:1.4.6")
 

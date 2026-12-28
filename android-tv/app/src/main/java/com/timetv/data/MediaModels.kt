@@ -18,7 +18,9 @@ data class MediaItem(
     val remarks: String = "",
     /** TMDB 增强结果单独保存，站源图片始终保留作为断网/图片线路不可达时的回退 */
     val tmdbPosterPath: String? = null,
-    val tmdbBackdropPath: String? = null
+    val tmdbBackdropPath: String? = null,
+    /** TMDB 艺术字标题（透明 PNG/SVG），首页 Hero 优先用它替代纯文本标题 */
+    val tmdbLogoPath: String? = null
 ) {
     val key: String get() = "$mediaType:$id"
     val year: String get() = releaseDate.take(4)
@@ -76,6 +78,7 @@ data class MediaDetail(
     val cast: List<CastMember> = emptyList(),
     val videos: List<VideoItem> = emptyList(),
     val backdrops: List<String> = emptyList(),
+    val logoPath: String? = null,
     val seasons: List<SeasonInfo> = emptyList(),
     val similar: List<MediaItem> = emptyList(),
     /** 空壳源模式：源返回的播放线路与选集 */

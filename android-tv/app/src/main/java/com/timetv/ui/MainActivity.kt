@@ -28,6 +28,7 @@ import com.timetv.ui.screens.LiveScreen
 import com.timetv.ui.screens.PlayerScreen
 import com.timetv.ui.screens.SearchScreen
 import com.timetv.ui.screens.SettingsScreen
+import com.timetv.ui.screens.TmdbSettingsScreen
 import com.timetv.ui.screens.WatchlistScreen
 
 /** 应用内路由栈：单 Activity 让焦点恢复、返回键与弹窗行为完全统一 */
@@ -38,6 +39,7 @@ sealed interface Screen {
     data object History : Screen
     data object Watchlist : Screen
     data object Settings : Screen
+    data object TmdbSettings : Screen
     data class Detail(val item: MediaItem) : Screen
     data class Player(val item: MediaItem, val title: String, val playUrl: String) : Screen
 }
@@ -220,6 +222,7 @@ class MainActivity : ComponentActivity() {
                         Screen.History -> HistoryScreen(router = router)
                         Screen.Watchlist -> WatchlistScreen(router = router)
                         Screen.Settings -> SettingsScreen(router = router, sourcesVersion = sourcesVersion)
+                        Screen.TmdbSettings -> TmdbSettingsScreen(router = router)
                         is Screen.Detail -> DetailScreen(router = router, item = screen.item)
                         is Screen.Player -> PlayerScreen(router = router, state = screen)
                     }

@@ -35,9 +35,9 @@ import com.timetv.data.SettingsStore
 import com.timetv.data.SourceRepository
 import com.timetv.data.SourceStore
 import com.timetv.data.Subscription
-import com.timetv.data.TmdbRepository
 import com.timetv.ui.AppRouter
 import com.timetv.ui.MainTab
+import com.timetv.ui.Screen
 import com.timetv.ui.TvCard
 import com.timetv.ui.TvChoiceDialog
 import com.timetv.ui.TvColors
@@ -48,16 +48,12 @@ import com.timetv.ui.TvTopNav
 import com.timetv.ui.navUpOnPreview
 
 private sealed interface SettingsDialog {
-    data object TmdbKey : SettingsDialog
     data object Subscriptions : SettingsDialog
     data object AddSubscription : SettingsDialog
     data class SubscriptionActions(val sub: Subscription) : SettingsDialog
     data object SitePick : SettingsDialog
     data object Runtimes : SettingsDialog
     data object PlaybackTemplate : SettingsDialog
-    data object Region : SettingsDialog
-    data object Language : SettingsDialog
-    data object Quality : SettingsDialog
     data object About : SettingsDialog
     data class Message(val title: String, val text: String) : SettingsDialog
 }
@@ -186,37 +182,6 @@ fun SettingsScreen(router: AppRouter, sourcesVersion: Int = 0) {
         }
     }
 
-    fun commitTmdbKey(value: String) {
-        if (busy) return
-        val key = value.trim()
-        if (key.isBlank()) {
-            SettingsStore.clearApiKey()
-            router.notifyKeyChanged()
-            refreshTick++
-            closeDialog()
-            router.toast("已清除 TMDB API Key")
-            return
-        }
-        if (!TmdbRepository.isValidKeyFormat(key)) {
-            status = "格式不正确：请输入 32 位 v3 API Key，或 v4 Read Access Token"
-            return
-        }
-        busy = true
-        status = "正在连接 TMDB 验证 Key…"
-        TmdbRepository.validateApiKey(key) { state, message ->
-            busy = false
-            if (state == TmdbRepository.KEY_INVALID) {
-                status = message
-                return@validateApiKey
-            }
-            SettingsStore.setApiKey(key)
-            router.notifyKeyChanged()
-            refreshTick++
-            closeDialog()
-            router.toast("TMDB API Key：$message")
-        }
-    }
-
     val rows = remember(refreshTick) {
         listOf(
             SettingRow(
@@ -237,13 +202,10 @@ fun SettingsScreen(router: AppRouter, sourcesVersion: Int = 0) {
                 dialog = SettingsDialog.Runtimes
             },
             SettingRow(
-                title = "TMDB API Key",
-                desc = "可选：补充影片元数据、高清海报与剧照（v3 Key 或 v4 Read Access Token）",
-                value = SettingsStore.apiKeyMasked()
-            ) {
-                status = "Key 仅保存在本机，不会上传。留空保存可清除；非必填。"
-                dialog = SettingsDialog.TmdbKey
-            },
+                title = "TMDB 设置",
+                desc = "API Key、地区、数据语言、图片清晰度",
+                value = if (SettingsStore.hasApiKey()) "已配置" else "未配置"
+            ) { router.push(Screen.TmdbSettings) },
             SettingRow(
                 title = "播放源模板",
                 desc = "源未返回播放地址时的回落模板：{id} {type} {season} {episode} {title}",
@@ -252,21 +214,6 @@ fun SettingsScreen(router: AppRouter, sourcesVersion: Int = 0) {
                 status = "支持直链或带占位符的 URL"
                 dialog = SettingsDialog.PlaybackTemplate
             },
-            SettingRow(
-                title = "地区",
-                desc = "影响 TMDB 热门榜与上映地区",
-                value = SettingsStore.region()
-            ) { dialog = SettingsDialog.Region },
-            SettingRow(
-                title = "数据语言",
-                desc = "TMDB 元数据语言",
-                value = SettingsStore.language()
-            ) { dialog = SettingsDialog.Language },
-            SettingRow(
-                title = "图片清晰度",
-                desc = "海报与剧照画质",
-                value = if (SettingsStore.highQuality()) "原图 (original)" else "高清 (w500 / w1280)"
-            ) { dialog = SettingsDialog.Quality },
             SettingRow(
                 title = "关于 TimeTv",
                 desc = "TimeTv · 空壳影视客户端 · Compose for TV · 32 位兼容",
@@ -351,16 +298,6 @@ fun SettingsScreen(router: AppRouter, sourcesVersion: Int = 0) {
                 "Python 源：CPython 3.8 + lxml / requests / bs4 + base.spider 兼容层\n\n" +
                 "三种运行时均已打包进 APK，不需要手动下载或开启。脚本由你配置的订阅提供，首次使用时自动下载到应用缓存。",
             onConfirm = { closeDialog() },
-            onDismiss = { closeDialog() }
-        )
-        SettingsDialog.TmdbKey -> TvInputDialog(
-            title = "TMDB API Key",
-            description = "非必填，用于补充高清海报、剧照与演员信息；v3 Key 与 v4 Token 均可",
-            hint = "32 位 v3 API Key 或 v4 Read Access Token",
-            initialValue = SettingsStore.userApiKey(),
-            password = true,
-            statusText = status,
-            onConfirm = { commitTmdbKey(it) },
             onDismiss = { closeDialog() }
         )
         SettingsDialog.PlaybackTemplate -> TvInputDialog(
@@ -465,41 +402,6 @@ fun SettingsScreen(router: AppRouter, sourcesVersion: Int = 0) {
                 onDismiss = { closeDialog() }
             )
         }
-        SettingsDialog.Region -> TvChoiceDialog(
-            title = "地区",
-            options = listOf("CN", "US", "JP", "KR", "GB", "FR").map { it to it },
-            selectedValue = SettingsStore.region(),
-            onSelect = { value ->
-                SettingsStore.setRegion(value)
-                refreshTick++
-                closeDialog()
-            },
-            onDismiss = { closeDialog() }
-        )
-        SettingsDialog.Language -> TvChoiceDialog(
-            title = "数据语言",
-            options = listOf("简体中文" to "zh-CN", "English" to "en-US"),
-            selectedValue = SettingsStore.language(),
-            onSelect = { value ->
-                SettingsStore.setLanguage(value)
-                router.notifyKeyChanged()
-                refreshTick++
-                closeDialog()
-            },
-            onDismiss = { closeDialog() }
-        )
-        SettingsDialog.Quality -> TvChoiceDialog(
-            title = "图片清晰度",
-            options = listOf("高清 (w500 / w1280)" to "high", "原图 (original)" to "original"),
-            selectedValue = if (SettingsStore.highQuality()) "original" else "high",
-            onSelect = { value ->
-                SettingsStore.setHighQuality(value == "original")
-                router.notifyKeyChanged()
-                refreshTick++
-                closeDialog()
-            },
-            onDismiss = { closeDialog() }
-        )
         SettingsDialog.About -> TvMessageDialog(
             title = "关于 TimeTv",
             message = "TimeTv v${BuildConfig.VERSION_NAME} · Compose for TV 架构\n" +

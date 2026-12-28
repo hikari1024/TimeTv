@@ -22,7 +22,6 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -34,7 +33,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -156,9 +154,6 @@ fun DetailScreen(router: AppRouter, item: MediaItem) {
             val backdropChoice = ImageResolver.backdrop(detailData.item, SettingsStore.hasApiKey())
             val backdrop = TmdbRepository.backdropUrl(backdropChoice.primary, high = true)
             val fallbackBackdrop = TmdbRepository.backdropUrl(backdropChoice.fallback, high = true)
-            val posterChoice = ImageResolver.poster(detailData.item, SettingsStore.hasApiKey())
-            val poster = TmdbRepository.posterUrl(posterChoice.primary)
-            val fallbackPoster = TmdbRepository.posterUrl(posterChoice.fallback)
 
             Column(
                 modifier = Modifier
@@ -170,7 +165,7 @@ fun DetailScreen(router: AppRouter, item: MediaItem) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(420.dp)
+                        .height(460.dp)
                 ) {
                     TvRemoteImage(
                         primaryUrl = backdrop,
@@ -183,7 +178,7 @@ fun DetailScreen(router: AppRouter, item: MediaItem) {
                             .fillMaxSize()
                             .background(
                                 Brush.verticalGradient(
-                                    listOf(Color(0x660B0D12), Color(0xCC0B0D12), TvColors.Bg)
+                                    listOf(Color.Transparent, Color(0x33000000), TvColors.Bg)
                                 )
                             )
                     )
@@ -192,26 +187,14 @@ fun DetailScreen(router: AppRouter, item: MediaItem) {
                             .fillMaxSize()
                             .background(
                                 Brush.horizontalGradient(
-                                    listOf(Color(0xDD0B0D12), Color(0x550B0D12), Color.Transparent)
+                                    listOf(Color(0x99000000), Color(0x26000000), Color.Transparent)
                                 )
                             )
                     )
 
-                    TvRemoteImage(
-                        primaryUrl = poster,
-                        fallbackUrl = fallbackPoster,
-                        contentDescription = detailData.item.title,
-                        modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .padding(end = TvSafe.Horizontal, bottom = 28.dp)
-                            .width(196.dp)
-                            .height(292.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                    )
-
                     Column(
                         modifier = Modifier
-                            .fillMaxWidth(0.66f)
+                            .fillMaxWidth(0.78f)
                             .align(Alignment.BottomStart)
                             .padding(start = TvSafe.Horizontal, bottom = 28.dp, top = 20.dp)
                     ) {
@@ -548,6 +531,7 @@ private fun enhanceWithTmdb(
                                 backdropPath = vod.item.backdropPath,
                                 tmdbPosterPath = tmdb.item.posterPath,
                                 tmdbBackdropPath = tmdb.item.backdropPath ?: tmdb.item.posterPath,
+                                tmdbLogoPath = tmdb.logoPath,
                                 releaseDate = vod.item.releaseDate.ifBlank { tmdb.item.releaseDate },
                                 voteAverage = if (vod.item.voteAverage > 0) vod.item.voteAverage
                                 else tmdb.item.voteAverage
@@ -559,6 +543,7 @@ private fun enhanceWithTmdb(
                             cast = tmdb.cast,
                             videos = tmdb.videos,
                             backdrops = tmdb.backdrops,
+                            logoPath = tmdb.logoPath,
                             seasons = tmdb.seasons,
                             similar = tmdb.similar,
                             playGroups = vod.groups
