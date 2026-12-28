@@ -38,6 +38,11 @@ object SourceRepository {
                 main.post { onSuccess(result) }
             } catch (e: Exception) {
                 main.post { onError(e) }
+            } catch (e: LinkageError) {
+                // 第三方 JAR 可能依赖宿主尚未提供的类 / 原生符号；单个坏源不能带崩整个应用。
+                main.post {
+                    onError(IllegalStateException("该源缺少运行所需的宿主依赖：${e.message ?: e.javaClass.simpleName}", e))
+                }
             }
         }
     }
@@ -315,7 +320,11 @@ object SourceRepository {
         if (detailId.isNotBlank()) return spiderDetail(site, detailId).first
         val session = scriptSession(site)
         val json = when {
-            keyword.isNotBlank() -> session.searchContent(keyword, false, page.toString())
+            // 影视仓 / TVBox 的聚合搜索默认传 quick=true；Wex 系源在 quick=false 时
+            // 会直接返回空列表。为空时再回退 false，兼容只实现了非快速搜索的旧源。
+            keyword.isNotBlank() -> session.searchContent(keyword, true, page.toString()).ifBlank {
+                session.searchContent(keyword, false, page.toString())
+            }
             tid.isNotBlank() -> session.categoryContent(tid, page.toString(), false, emptyMap())
             else -> session.homeContent(true)
         }
@@ -334,19 +343,20 @@ object SourceRepository {
         site: SourceSite,
         flag: String,
         id: String,
-        onSuccess: (String) -> Unit,
+        onSuccess: (PlaybackSource) -> Unit,
         onError: (Exception) -> Unit
     ) {
         async({
             val raw = scriptSession(site).playerContent(flag, id, emptyList())
-            val url = ScriptRuntime.playUrl(raw)
+            val source = ScriptRuntime.playbackSource(raw)
+            val url = source.url
             if (url.isBlank()) throw IllegalStateException("脚本未返回可播放地址")
             if (!url.startsWith("http://", true) && !url.startsWith("https://", true) &&
                 !url.startsWith("rtmp://", true) && !url.startsWith("rtsp://", true)
             ) {
                 throw IllegalStateException("脚本返回的播放地址需要额外解析：${url.take(80)}")
             }
-            url
+            source
         }, onSuccess, onError)
     }
 
@@ -567,7 +577,8 @@ object SourceRepository {
                 } catch (e: Exception) {
                     if (fallback != null) VodList(items = listOf(fallback)) to "" else throw e
                 }
-                item = list.items.firstOrNull() ?: throw IllegalStateException("该源未返回影片详情")
+                val loaded = list.items.firstOrNull() ?: throw IllegalStateException("该源未返回影片详情")
+                item = loaded.mergeFallback(fallback)
                 content = item.overview
                 categories = list.categories
                 try {
@@ -582,7 +593,8 @@ object SourceRepository {
                     val alt = httpGet(apiUrl(site.api, mapOf("ac" to "videolist", "ids" to vodId)))
                     list = if (site.type == 1) parseXmlVodList(alt, site) else parseJsonVodList(alt, site)
                 }
-                item = list.items.firstOrNull() ?: throw IllegalStateException("该源未返回影片详情")
+                val loaded = list.items.firstOrNull() ?: throw IllegalStateException("该源未返回影片详情")
+                item = loaded.mergeFallback(fallback)
                 content = item.overview
                 categories = list.categories
                 try {
@@ -622,6 +634,23 @@ object SourceRepository {
             }
             if (eps.isNotEmpty()) out.add(PlayGroup(names.getOrNull(i)?.ifBlank { "默认线路" } ?: "默认线路", eps))
         }
+    }
+
+    /**
+     * 详情接口只返回站源字段。首页通常已经异步补齐了 TMDB 高清横图 / 艺术字标题，
+     * 这里把它们带进详情首帧，避免先闪一下低清站源图再等 TMDB 二次请求。
+     */
+    private fun MediaItem.mergeFallback(fallback: MediaItem?): MediaItem {
+        val f = fallback ?: return this
+        return copy(
+            posterPath = posterPath ?: f.posterPath,
+            backdropPath = backdropPath ?: f.backdropPath,
+            tmdbPosterPath = tmdbPosterPath ?: f.tmdbPosterPath,
+            tmdbBackdropPath = tmdbBackdropPath ?: f.tmdbBackdropPath,
+            tmdbLogoPath = tmdbLogoPath ?: f.tmdbLogoPath,
+            tmdbVoteAverage = if (tmdbVoteAverage > 0) tmdbVoteAverage else f.tmdbVoteAverage,
+            tmdbOverview = tmdbOverview.ifBlank { f.tmdbOverview }
+        )
     }
 
     /** 供设置页检测单个站点是否可用（只请求分类接口） */

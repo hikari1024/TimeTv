@@ -20,7 +20,10 @@ data class MediaItem(
     val tmdbPosterPath: String? = null,
     val tmdbBackdropPath: String? = null,
     /** TMDB 艺术字标题（透明 PNG/SVG），首页 Hero 优先用它替代纯文本标题 */
-    val tmdbLogoPath: String? = null
+    val tmdbLogoPath: String? = null,
+    /** 首页 Hero 展示的 TMDB 评分与简介；站源数据仍保留用于无匹配时回退 */
+    val tmdbVoteAverage: Double = 0.0,
+    val tmdbOverview: String = ""
 ) {
     val key: String get() = "$mediaType:$id"
     val year: String get() = releaseDate.take(4)

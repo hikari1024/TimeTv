@@ -70,6 +70,7 @@ import com.timetv.ui.AppRouter
 import com.timetv.ui.Screen
 import com.timetv.ui.TvButton
 import com.timetv.ui.TvCard
+import com.timetv.ui.TvArtworkTitle
 import com.timetv.ui.TvColors
 import com.timetv.ui.TvFocus
 import com.timetv.ui.TvLoading
@@ -77,9 +78,10 @@ import com.timetv.ui.TvMediaRow
 import com.timetv.ui.TvRemoteImage
 import com.timetv.ui.TvSafe
 import com.timetv.ui.TvStateBox
+import kotlinx.coroutines.delay
 
 @Composable
-fun DetailScreen(router: AppRouter, item: MediaItem) {
+fun DetailScreen(router: AppRouter, item: MediaItem, fromHome: Boolean = false) {
     val context = LocalContext.current
     var detail by remember { mutableStateOf<MediaDetail?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -89,9 +91,9 @@ fun DetailScreen(router: AppRouter, item: MediaItem) {
     var selectedGroup by remember { mutableIntStateOf(0) }
     var selectedSeason by remember { mutableIntStateOf(0) }
     var episodes by remember { mutableStateOf<List<EpisodeInfo>>(emptyList()) }
+    var autoFallbackHandled by remember(item.key, retry) { mutableStateOf(false) }
 
     val playFocus = remember { FocusRequester() }
-    val backFocus = remember { FocusRequester() }
 
     LaunchedEffect(item.key, retry) {
         error = null
@@ -125,7 +127,18 @@ fun DetailScreen(router: AppRouter, item: MediaItem) {
     val d = detail
     LaunchedEffect(d?.item?.key, error) {
         if (d != null) runCatching { playFocus.requestFocus() }
-        else runCatching { backFocus.requestFocus() }
+    }
+
+    // 首页海报只有站源元数据、没有任何播放线路时，按需求主动进入搜索页换源。
+    // 搜索页只更换搜索源，不改写用户当前的首页内容源；返回时直接回到首页而不是回到无地址详情。
+    LaunchedEffect(d?.playGroups, fromHome) {
+        val current = d ?: return@LaunchedEffect
+        if (!fromHome || autoFallbackHandled) return@LaunchedEffect
+        if (current.playGroups.isNotEmpty() || SettingsStore.playbackTemplate().isNotBlank()) return@LaunchedEffect
+        autoFallbackHandled = true
+        delay(1200)
+        router.toast("当前内容源中没有播放地址，正在切换搜索源")
+        router.replace(Screen.Search(query = current.item.title, notice = "该内容源中没有播放地址"))
     }
 
     // 季切换时加载 TMDB 分集
@@ -151,6 +164,8 @@ fun DetailScreen(router: AppRouter, item: MediaItem) {
         else -> {
             val detailData = d!!
             val firstEpisode = detailData.playGroups.firstOrNull()?.episodes?.firstOrNull()
+            val noPlayableAddress = detailData.playGroups.isEmpty() &&
+                SettingsStore.playbackTemplate().isBlank()
             val backdropChoice = ImageResolver.backdrop(detailData.item, SettingsStore.hasApiKey())
             val backdrop = TmdbRepository.backdropUrl(backdropChoice.primary, high = true)
             val fallbackBackdrop = TmdbRepository.backdropUrl(backdropChoice.fallback, high = true)
@@ -198,21 +213,14 @@ fun DetailScreen(router: AppRouter, item: MediaItem) {
                             .align(Alignment.BottomStart)
                             .padding(start = TvSafe.Horizontal, bottom = 28.dp, top = 20.dp)
                     ) {
-                        TvButton(
-                            text = "←  返回",
-                            onClick = { router.pop() },
-                            fontSize = 14,
-                            horizontalPadding = 16.dp,
-                            modifier = Modifier.focusRequester(backFocus)
-                        )
-                        Spacer(Modifier.height(20.dp))
-                        Text(
-                            text = detailData.item.title,
-                            fontSize = 38.sp,
-                            fontWeight = FontWeight.Black,
-                            color = TvColors.TextPrimary,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
+                        TvArtworkTitle(
+                            logoUrl = TmdbRepository.logoUrl(
+                                detailData.logoPath ?: detailData.item.tmdbLogoPath
+                            ),
+                            title = detailData.item.title,
+                            width = 520.dp,
+                            height = 132.dp,
+                            fontSize = 38
                         )
                         if (detailData.tagline.isNotBlank()) {
                             Spacer(Modifier.height(4.dp))
@@ -235,6 +243,26 @@ fun DetailScreen(router: AppRouter, item: MediaItem) {
                             Spacer(Modifier.height(8.dp))
                             Text(text = meta, fontSize = 14.sp, color = TvColors.Gold)
                         }
+                        if (noPlayableAddress) {
+                            Spacer(Modifier.height(12.dp))
+                            Column(
+                                modifier = Modifier
+                                    .background(TvColors.Accent.copy(alpha = 0.16f), TvFocus.SmallShape)
+                                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                            ) {
+                                Text(
+                                    text = "该内容源中没有播放地址",
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = TvColors.TextPrimary
+                                )
+                                Text(
+                                    text = "源只返回了影片信息，没有可播放的选集。",
+                                    fontSize = 13.sp,
+                                    color = TvColors.TextSecondary
+                                )
+                            }
+                        }
                         Spacer(Modifier.height(20.dp))
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -244,9 +272,16 @@ fun DetailScreen(router: AppRouter, item: MediaItem) {
                                 .focusRestorer { playFocus }
                         ) {
                             TvButton(
-                                text = "▶  播放",
+                                text = if (noPlayableAddress) "搜索其他源" else "▶  播放",
                                 onClick = {
-                                    if (firstEpisode != null) {
+                                    if (noPlayableAddress) {
+                                        router.push(
+                                            Screen.Search(
+                                                query = detailData.item.title,
+                                                notice = "该内容源中没有播放地址"
+                                            )
+                                        )
+                                    } else if (firstEpisode != null) {
                                         router.openPlayer(
                                             detailData.item,
                                             firstEpisode.name,
@@ -506,6 +541,7 @@ private fun TvLightbox(paths: List<String>, onDismiss: () -> Unit) {
 private fun VodDetail.toMediaDetail(): MediaDetail = MediaDetail(
     item = item,
     tagline = item.remarks,
+    logoPath = item.tmdbLogoPath,
     playGroups = groups
 )
 
@@ -514,12 +550,11 @@ private fun enhanceWithTmdb(
     onDone: (MediaDetail) -> Unit,
     onError: (MediaDetail) -> Unit
 ) {
-    TmdbRepository.search(vod.item.title,
-        onSuccess = { found ->
-            val match = TmdbRepository.bestMatch(vod.item, found)
+    TmdbRepository.findBest(vod.item,
+        onSuccess = { match ->
             if (match == null) {
                 onDone(vod.toMediaDetail())
-                return@search
+                return@findBest
             }
             TmdbRepository.loadDetail(match.mediaType, match.id,
                 onSuccess = { tmdb ->
@@ -532,6 +567,8 @@ private fun enhanceWithTmdb(
                                 tmdbPosterPath = tmdb.item.posterPath,
                                 tmdbBackdropPath = tmdb.item.backdropPath ?: tmdb.item.posterPath,
                                 tmdbLogoPath = tmdb.logoPath,
+                                tmdbVoteAverage = tmdb.item.voteAverage,
+                                tmdbOverview = tmdb.item.overview,
                                 releaseDate = vod.item.releaseDate.ifBlank { tmdb.item.releaseDate },
                                 voteAverage = if (vod.item.voteAverage > 0) vod.item.voteAverage
                                 else tmdb.item.voteAverage

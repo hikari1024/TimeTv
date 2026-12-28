@@ -109,8 +109,21 @@ dependencies {
     implementation("androidx.tv:tv-material:1.0.1")
     implementation("io.coil-kt:coil-compose:2.6.0")
     implementation("io.coil-kt:coil-svg:2.6.0")
+    // CatVod / 猫影视 spider 宿主常用依赖：部分 JAR 不在包内自带 Gson / OkHttp / JSoup / NanoHTTPD，
+    // 而是直接从宿主 ClassLoader 取用；这些库必须随 APK 一起提供。
+    implementation("com.google.code.gson:gson:2.10.1")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("org.jsoup:jsoup:1.17.2")
+    implementation("org.nanohttpd:nanohttpd:2.3.1")
+    // Media3 播放器：支持 HLS / RTSP 与源返回的 Referer / Cookie / User-Agent 请求头。
+    implementation("androidx.media3:media3-exoplayer:1.4.1")
+    implementation("androidx.media3:media3-exoplayer-hls:1.4.1")
+    implementation("androidx.media3:media3-exoplayer-rtsp:1.4.1")
+    implementation("androidx.media3:media3-ui:1.4.1")
     // QuickJS 使用纯 Java 绑定与 NDK 预编译 32 位 so，不引入 Kotlin 版本冲突。
     implementation("io.github.taoweiji.quickjs:quickjs-android:1.4.6")
 
     testImplementation("junit:junit:4.13.2")
+    // JVM 单测中用真实 org.json 验证 playerContent 解析，而不是 Android 的空桩实现。
+    testImplementation("org.json:json:20240303")
 }

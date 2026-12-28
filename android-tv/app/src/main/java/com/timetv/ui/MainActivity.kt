@@ -35,20 +35,29 @@ import com.timetv.ui.screens.WatchlistScreen
 sealed interface Screen {
     data object Home : Screen
     data object Live : Screen
-    data object Search : Screen
+    data class Search(
+        val query: String = "",
+        /** 非空时在搜索页顶部提示原因，例如当前内容源没有播放地址 */
+        val notice: String = ""
+    ) : Screen
     data object History : Screen
     data object Watchlist : Screen
     data object Settings : Screen
     data object TmdbSettings : Screen
-    data class Detail(val item: MediaItem) : Screen
-    data class Player(val item: MediaItem, val title: String, val playUrl: String) : Screen
+    data class Detail(val item: MediaItem, val fromHome: Boolean = false) : Screen
+    data class Player(
+        val item: MediaItem,
+        val title: String,
+        val playUrl: String,
+        val headers: Map<String, String> = emptyMap()
+    ) : Screen
 }
 
 /** 顶部六项主导航；顺序即遥控器左右切换顺序 */
 enum class MainTab(val label: String, val screen: Screen) {
     HOME("首页", Screen.Home),
     LIVE("直播", Screen.Live),
-    SEARCH("搜索", Screen.Search),
+    SEARCH("搜索", Screen.Search()),
     HISTORY("历史", Screen.History),
     WATCHLIST("收藏", Screen.Watchlist),
     SETTINGS("设置", Screen.Settings)
@@ -68,6 +77,10 @@ class AppRouter(
 
     fun pop() {
         if (stack.size > 1) stack.removeAt(stack.lastIndex)
+    }
+
+    fun replace(screen: Screen) {
+        if (stack.isEmpty()) stack.add(screen) else stack[stack.lastIndex] = screen
     }
 
     fun goMain(screen: Screen) {
@@ -114,13 +127,19 @@ class AppRouter(
         url.startsWith("http://", true) || url.startsWith("https://", true) ||
             url.startsWith("rtmp://", true) || url.startsWith("rtsp://", true)
 
-    private fun startPlayer(item: MediaItem, title: String, url: String, recordHistory: Boolean) {
+    private fun startPlayer(
+        item: MediaItem,
+        title: String,
+        url: String,
+        recordHistory: Boolean,
+        headers: Map<String, String> = emptyMap()
+    ) {
         if (url.isBlank()) {
             toast("该内容没有可用播放地址，请检查内容源或设置播放源模板")
             return
         }
         if (recordHistory) SettingsStore.addHistory(item, title, url)
-        push(Screen.Player(item, title.ifBlank { item.title }, url))
+        push(Screen.Player(item, title.ifBlank { item.title }, url, headers))
     }
 
     /**
@@ -139,7 +158,9 @@ class AppRouter(
         if (site != null && site.scriptKind != com.timetv.data.ScriptKind.NONE && url.isNotBlank()) {
             toast("正在解析播放地址…")
             SourceRepository.resolvePlay(site, line, url,
-                onSuccess = { resolved -> startPlayer(item, title, resolved, recordHistory) },
+                onSuccess = { resolved ->
+                    startPlayer(item, title, resolved.url, recordHistory, resolved.headers)
+                },
                 onError = { error ->
                     if (isDirectPlayable(url)) startPlayer(item, title, url, recordHistory)
                     else toast("播放地址解析失败：${error.message ?: "未知错误"}")
@@ -212,18 +233,27 @@ class MainActivity : ComponentActivity() {
                         HomeScreen(
                             router = router,
                             sourcesVersion = sourcesVersion,
-                            keysVersion = keysVersion
+                            keysVersion = keysVersion,
+                            active = router.current == Screen.Home
                         )
                     }
                     when (val screen = router.current) {
                         Screen.Home -> Unit
                         Screen.Live -> LiveScreen(router = router)
-                        Screen.Search -> SearchScreen(router = router)
+                        is Screen.Search -> SearchScreen(
+                            router = router,
+                            initialQuery = screen.query,
+                            notice = screen.notice
+                        )
                         Screen.History -> HistoryScreen(router = router)
                         Screen.Watchlist -> WatchlistScreen(router = router)
                         Screen.Settings -> SettingsScreen(router = router, sourcesVersion = sourcesVersion)
                         Screen.TmdbSettings -> TmdbSettingsScreen(router = router)
-                        is Screen.Detail -> DetailScreen(router = router, item = screen.item)
+                        is Screen.Detail -> DetailScreen(
+                            router = router,
+                            item = screen.item,
+                            fromHome = screen.fromHome
+                        )
                         is Screen.Player -> PlayerScreen(router = router, state = screen)
                     }
                 }

@@ -29,6 +29,12 @@ interface ScriptSession {
     fun close() {}
 }
 
+/** 解析后的播放地址与请求头；脚本源常要求 Referer / User-Agent / Cookie 才能起播 */
+data class PlaybackSource(
+    val url: String,
+    val headers: Map<String, String> = emptyMap()
+)
+
 /**
  * 脚本运行时工厂：运行时本身全部随 APK 打包，用户只需配置内容源订阅。
  * 这里不读取、也不要求任何“启用脚本运行时”的设置项。
@@ -83,6 +89,38 @@ object ScriptRuntime {
             }
         } catch (_: Exception) {
             ""
+        }
+    }
+
+    /**
+     * 同 [playUrl]，同时读取 CatVod playerContent 返回的 header / headers。
+     * 请求头既可能是 JSON 对象，也可能是序列化后的 JSON 字符串。
+     */
+    fun playbackSource(json: String): PlaybackSource {
+        val url = playUrl(json)
+        if (url.isBlank()) return PlaybackSource("")
+        val headers = try {
+            val root = JSONObject(json.trim())
+            parseHeaders(root.opt("header") ?: root.opt("headers"))
+        } catch (_: Exception) {
+            emptyMap()
+        }
+        return PlaybackSource(url, headers)
+    }
+
+    private fun parseHeaders(raw: Any?): Map<String, String> {
+        val obj = when (raw) {
+            is JSONObject -> raw
+            is String -> runCatching { JSONObject(raw) }.getOrNull()
+            else -> null
+        } ?: return emptyMap()
+        return buildMap {
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val key = keys.next().trim()
+                val value = obj.optString(key, "").replace("\r", "").replace("\n", "")
+                if (key.isNotBlank() && value.isNotBlank()) put(key, value)
+            }
         }
     }
 }

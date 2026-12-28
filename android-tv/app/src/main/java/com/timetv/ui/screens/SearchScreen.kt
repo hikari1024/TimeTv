@@ -22,6 +22,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -49,11 +50,13 @@ import androidx.tv.material3.Text
 import com.timetv.data.MediaItem
 import com.timetv.data.MediaRow
 import com.timetv.data.SourceRepository
+import com.timetv.data.SourceSite
 import com.timetv.data.SourceStore
 import com.timetv.ui.AppRouter
 import com.timetv.ui.MainTab
 import com.timetv.ui.Screen
 import com.timetv.ui.TvButton
+import com.timetv.ui.TvChoiceDialog
 import com.timetv.ui.TvColors
 import com.timetv.ui.TvFocus
 import com.timetv.ui.TvLoading
@@ -65,10 +68,16 @@ import com.timetv.ui.TvTopNav
 
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
-fun SearchScreen(router: AppRouter) {
+fun SearchScreen(
+    router: AppRouter,
+    initialQuery: String = "",
+    /** 非空时显示无播放地址 / 播放失败的提示，并优先把焦点放到搜索源按钮 */
+    notice: String = ""
+) {
     val context = LocalContext.current
     val view = LocalView.current
-    var keyword by remember { mutableStateOf("") }
+    var keyword by remember { mutableStateOf(initialQuery) }
+    var selectedSiteKey by remember { mutableStateOf(SourceStore.activeSite()?.key.orEmpty()) }
     var results by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
     var suggestions by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
@@ -76,11 +85,17 @@ fun SearchScreen(router: AppRouter) {
     var error by remember { mutableStateOf<String?>(null) }
     var inputFocused by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf(false) }
+    var showSourcePicker by remember { mutableStateOf(false) }
+    var pickedAnotherSource by remember { mutableStateOf(false) }
+    var requestSerial by remember { mutableIntStateOf(0) }
 
     val inputFocus = remember { FocusRequester() }
     val submitFocus = remember { FocusRequester() }
+    val sourceFocus = remember { FocusRequester() }
     val resultsFocus = remember { FocusRequester() }
     val topNavFocus = remember { FocusRequester() }
+
+    val selectedSite = SourceStore.site(selectedSiteKey)?.takeIf { it.supported }
 
     fun hideIme() {
         runCatching {
@@ -96,39 +111,70 @@ fun SearchScreen(router: AppRouter) {
         }
     }
 
-    fun submit(query: String) {
+    fun submit(query: String, site: SourceSite?, keepSourceFocus: Boolean = false) {
         val q = query.trim()
-        val site = SourceStore.activeSite()
         if (q.isBlank() || site == null) return
         hideIme()
+        val serial = requestSerial + 1
+        requestSerial = serial
         searching = true
+        searched = false
         error = null
+        results = emptyList()
         SourceRepository.search(site, q,
             onSuccess = { items ->
+                if (serial != requestSerial) return@search
                 results = items
                 searched = true
                 searching = false
-                if (items.isNotEmpty()) runCatching { resultsFocus.requestFocus() }
-                else runCatching { submitFocus.requestFocus() }
+                if (items.isNotEmpty() && !keepSourceFocus) {
+                    runCatching { resultsFocus.requestFocus() }
+                } else if (notice.isNotBlank() || items.isEmpty()) {
+                    runCatching { sourceFocus.requestFocus() }
+                } else {
+                    runCatching { submitFocus.requestFocus() }
+                }
             },
             onError = { e ->
+                if (serial != requestSerial) return@search
                 searching = false
+                searched = true
                 error = friendlyLoadError(e)
+                runCatching { sourceFocus.requestFocus() }
             }
         )
     }
 
-    LaunchedEffect(Unit) {
-        val site = SourceStore.activeSite() ?: return@LaunchedEffect
+    LaunchedEffect(selectedSiteKey) {
+        if (initialQuery.isNotBlank()) return@LaunchedEffect
+        val site = SourceStore.site(selectedSiteKey) ?: return@LaunchedEffect
         SourceRepository.loadHome(site,
-            onSuccess = { data -> suggestions = data.rows.flatMap { it.items }.distinctBy { it.title }.take(20) },
+            onSuccess = { data ->
+                suggestions = data.rows.flatMap { it.items }.distinctBy { it.title }.take(20)
+            },
             onError = {}
         )
     }
 
-    LaunchedEffect(Unit) { runCatching { inputFocus.requestFocus() } }
+    // 从详情 / 播放页的「无播放地址」提示进入时，直接带入片名并先搜当前源；
+    // 搜索源选择按钮保留为高亮焦点，用户选中其他源后会立即重新搜索。
+    LaunchedEffect(initialQuery, notice) {
+        if (initialQuery.isBlank()) return@LaunchedEffect
+        keyword = initialQuery
+        val site = SourceStore.site(selectedSiteKey)?.takeIf { it.supported }
+        submit(initialQuery, site, keepSourceFocus = notice.isNotBlank() && !pickedAnotherSource)
+    }
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    LaunchedEffect(Unit) {
+        if (notice.isNotBlank() && initialQuery.isNotBlank()) {
+            runCatching { sourceFocus.requestFocus() }
+        } else {
+            runCatching { inputFocus.requestFocus() }
+        }
+    }
+
+    // 从首页详情自动转搜索时首页组合树仍保留在底层，此页必须是不透明全屏，避免透出首页。
+    Column(modifier = Modifier.fillMaxSize().background(TvColors.Bg)) {
         TvTopNav(
             tabs = MainTab.entries.map { it.label },
             selectedIndex = 2,
@@ -143,7 +189,7 @@ fun SearchScreen(router: AppRouter) {
                 .padding(horizontal = TvSafe.Horizontal, vertical = 16.dp)
         ) {
             Text("搜索", fontSize = 30.sp, fontWeight = FontWeight.Black, color = TvColors.TextPrimary)
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(12.dp))
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(14.dp)
@@ -159,7 +205,7 @@ fun SearchScreen(router: AppRouter) {
                     keyboardActions = KeyboardActions(onSearch = {
                         editing = false
                         hideIme()
-                        submit(keyword)
+                        submit(keyword, selectedSite)
                     }),
                     modifier = Modifier
                         .weight(1f)
@@ -180,7 +226,7 @@ fun SearchScreen(router: AppRouter) {
                                         view.postDelayed({ if (editing) showIme() }, 80)
                                     } else if (keyword.isNotBlank()) {
                                         editing = false
-                                        submit(keyword)
+                                        submit(keyword, selectedSite)
                                     } else {
                                         showIme()
                                     }
@@ -224,7 +270,7 @@ fun SearchScreen(router: AppRouter) {
                 )
                 TvButton(
                     text = "搜索",
-                    onClick = { submit(keyword) },
+                    onClick = { submit(keyword, selectedSite) },
                     modifier = Modifier
                         .focusRequester(submitFocus)
                         .focusProperties { up = inputFocus },
@@ -236,74 +282,146 @@ fun SearchScreen(router: AppRouter) {
                         keyword = ""
                         results = emptyList()
                         searched = false
+                        error = null
                         hideIme()
                         runCatching { inputFocus.requestFocus() }
                     },
                     modifier = Modifier.focusProperties { up = inputFocus }
                 )
             }
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = "OK 输入 / 提交搜索 · 返回键收起输入法 · ↓ 移到按钮与结果",
-                fontSize = 12.sp,
-                color = TvColors.TextMuted
-            )
-        }
-
-        when {
-            searching -> TvLoading("正在搜索…")
-            error != null -> TvStateBox(
-                title = "搜索失败",
-                description = error.orEmpty(),
-                actionLabel = "重试",
-                onAction = { submit(keyword) },
-                actionUpFocus = topNavFocus
-            )
-            searched && results.isEmpty() -> TvStateBox(
-                title = "没有找到相关内容",
-                description = "换个关键词试试，或检查当前内容源是否支持搜索。",
-                actionLabel = "返回首页",
-                onAction = { router.goMain(Screen.Home) },
-                actionUpFocus = topNavFocus
-            )
-            searched -> TvMediaRow(
-                row = MediaRow("搜索结果 · ${results.size}", results),
-                onItemClick = { router.push(Screen.Detail(it)) },
-                firstItemFocus = resultsFocus
-            )
-            suggestions.isNotEmpty() -> {
-                Text(
-                    text = "热门内容 · 可直接按遥控器浏览",
-                    fontSize = 21.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = TvColors.TextPrimary,
-                    modifier = Modifier.padding(start = TvSafe.Horizontal, bottom = 8.dp)
+            Spacer(Modifier.height(10.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                TvButton(
+                    text = "搜索源：${selectedSite?.name ?: "未选择"}  ▾",
+                    onClick = { showSourcePicker = true },
+                    modifier = Modifier
+                        .focusRequester(sourceFocus)
+                        .focusProperties { up = inputFocus },
+                    fontSize = 15,
+                    horizontalPadding = 18.dp
                 )
-                LazyRow(
-                    modifier = Modifier.fillMaxWidth().focusGroup().focusRestorer(),
-                    contentPadding = PaddingValues(
-                        start = TvSafe.Horizontal,
-                        end = TvSafe.Horizontal,
-                        top = 8.dp,
-                        bottom = 24.dp
-                    ),
-                    horizontalArrangement = Arrangement.spacedBy(TvSafe.CardGap)
+                Text(
+                    text = "只切换搜索源，不改变首页当前内容源",
+                    fontSize = 13.sp,
+                    color = TvColors.TextMuted
+                )
+            }
+            if (notice.isNotBlank()) {
+                Spacer(Modifier.height(10.dp))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(TvColors.Accent.copy(alpha = 0.16f), TvFocus.SmallShape)
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
                 ) {
-                    items(suggestions) { item ->
-                        TvPosterCard(
-                            item = item,
-                            onClick = { router.push(Screen.Detail(item)) }
-                        )
-                    }
+                    Text(
+                        text = notice,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = TvColors.TextPrimary
+                    )
+                    Text(
+                        text = "已带入片名「$keyword」。请在下方更换搜索源，再选择搜索结果中可用的线路。",
+                        fontSize = 13.sp,
+                        color = TvColors.TextSecondary
+                    )
                 }
             }
-            else -> TvStateBox(
-                title = "搜索",
-                description = "先在「设置 → 内容源订阅」配置内容源，即可搜索影片。",
-                actionLabel = "去设置",
-                onAction = { router.push(Screen.Settings) },
-                actionUpFocus = topNavFocus
-            )
         }
+
+        Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
+            when {
+                searching -> TvLoading("正在搜索…")
+                error != null -> TvStateBox(
+                    title = "搜索失败",
+                    description = error.orEmpty(),
+                    actionLabel = "重试",
+                    onAction = { submit(keyword, selectedSite) },
+                    actionUpFocus = sourceFocus
+                )
+                searched && results.isEmpty() -> TvStateBox(
+                    title = "没有找到相关内容",
+                    description = "当前搜索源没有返回《$keyword》的结果，可以更换其他内容源再试。",
+                    actionLabel = "选择其他内容源",
+                    onAction = { showSourcePicker = true },
+                    actionUpFocus = sourceFocus
+                )
+                searched -> TvMediaRow(
+                    row = MediaRow("搜索结果 · ${results.size}", results),
+                    onItemClick = { router.push(Screen.Detail(it)) },
+                    firstItemFocus = resultsFocus
+                )
+                suggestions.isNotEmpty() -> {
+                    Column {
+                        Text(
+                            text = "热门内容 · 可直接按遥控器浏览 · 当前源：${selectedSite?.name.orEmpty()}",
+                            fontSize = 21.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = TvColors.TextPrimary,
+                            modifier = Modifier.padding(start = TvSafe.Horizontal, bottom = 8.dp)
+                        )
+                        LazyRow(
+                            modifier = Modifier.fillMaxWidth().focusGroup().focusRestorer(),
+                            contentPadding = PaddingValues(
+                                start = TvSafe.Horizontal,
+                                end = TvSafe.Horizontal,
+                                top = 8.dp,
+                                bottom = 24.dp
+                            ),
+                            horizontalArrangement = Arrangement.spacedBy(TvSafe.CardGap)
+                        ) {
+                            items(suggestions) { item ->
+                                TvPosterCard(
+                                    item = item,
+                                    onClick = { router.push(Screen.Detail(item)) }
+                                )
+                            }
+                        }
+                    }
+                }
+                else -> TvStateBox(
+                    title = "搜索",
+                    description = "先在「设置 → 内容源订阅」配置内容源，即可搜索影片。",
+                    actionLabel = "去设置",
+                    onAction = { router.push(Screen.Settings) },
+                    actionUpFocus = topNavFocus
+                )
+            }
+        }
+    }
+
+    if (showSourcePicker) {
+        val activeKey = SourceStore.activeSiteKey()
+        val sites = SourceStore.sites()
+            .filter { it.supported }
+            .sortedWith(
+                compareBy<SourceSite>(
+                    { if (it.key == selectedSiteKey) 0 else 1 },
+                    { if (it.key == activeKey) 1 else 2 },
+                    { it.name.lowercase() }
+                )
+            )
+        TvChoiceDialog(
+            title = "选择搜索源（不会切换首页源）",
+            options = sites.map { site -> "${site.name} · ${site.kindLabel}" to site.key },
+            selectedValue = selectedSiteKey,
+            onSelect = { key ->
+                val site = SourceStore.site(key)?.takeIf { it.supported }
+                if (site != null) {
+                    selectedSiteKey = key
+                    pickedAnotherSource = true
+                    showSourcePicker = false
+                    if (keyword.isNotBlank()) {
+                        submit(keyword, site)
+                    } else {
+                        runCatching { inputFocus.requestFocus() }
+                    }
+                }
+            },
+            onDismiss = { showSourcePicker = false }
+        )
     }
 }

@@ -206,7 +206,9 @@ object TmdbRepository {
                     popularity = o.optDouble("popularity", 0.0),
                     seasonCount = o.optInt("number_of_seasons", 0),
                     tmdbPosterPath = poster,
-                    tmdbBackdropPath = backdrop
+                    tmdbBackdropPath = backdrop,
+                    tmdbVoteAverage = o.optDouble("vote_average", 0.0),
+                    tmdbOverview = o.optString("overview", "")
                 )
             )
         }
@@ -438,13 +440,66 @@ object TmdbRepository {
 
     /** 从 TMDB 搜索结果里尽量选同名且年份吻合的一项，避免把同名影片的图片套错 */
     fun bestMatch(item: MediaItem, found: List<MediaItem>): MediaItem? {
+        return matchExact(item, found, item.title) ?: matchLoose(item, found)
+    }
+
+    private fun matchExact(item: MediaItem, found: List<MediaItem>, title: String): MediaItem? {
         if (found.isEmpty()) return null
-        fun norm(value: String) = value.lowercase()
-            .replace(Regex("[\\s·:：\\-—_/()（）]+"), "")
-        val title = norm(item.title)
-        return found.firstOrNull {
-            norm(it.title) == title && item.year.isNotBlank() && it.year == item.year
-        } ?: found.firstOrNull { norm(it.title) == title } ?: found.firstOrNull()
+        val explicitType = TmdbTitle.preferredType(item.title)
+        val preferredType = explicitType ?: item.mediaType.takeIf { it == "movie" || it == "tv" }
+        val target = TmdbTitle.normalize(title)
+        val exact = found.filter { TmdbTitle.normalize(it.title) == target }
+        val typed = when {
+            preferredType == null -> exact
+            exact.any { it.mediaType == preferredType } -> exact.filter { it.mediaType == preferredType }
+            // 明确写了「剧版 / 第 X 季」时，不能拿同名电影的海报兜底。
+            explicitType != null -> emptyList()
+            else -> exact
+        }
+        return typed.firstOrNull {
+            item.year.isNotBlank() && it.year == item.year
+        } ?: typed.firstOrNull()
+    }
+
+    private fun matchLoose(item: MediaItem, found: List<MediaItem>): MediaItem? {
+        if (found.isEmpty()) return null
+        val explicitType = TmdbTitle.preferredType(item.title)
+        // 出现明确季/剧版标记但同名结果类型不符时，宁可不补图也不套错影片。
+        if (explicitType != null && found.none { it.mediaType == explicitType }) return null
+        val preferredType = explicitType ?: item.mediaType.takeIf { it == "movie" || it == "tv" }
+        val preferred = if (preferredType == null) found else found.filter { it.mediaType == preferredType }
+        val pool = preferred.ifEmpty { if (explicitType != null) return null else found }
+        return pool.firstOrNull { item.year.isNotBlank() && it.year == item.year }
+            ?: pool.firstOrNull()
+    }
+
+    /**
+     * 先按完整片名找精确匹配，再逐一尝试去掉「第 X 季 / 剧版 / 更新至」等后缀。
+     * 每个候选片名都必须精确命中；避免为「大主宰第二季」直接抓一个无关的同名电影。
+     */
+    private fun findBestSync(item: MediaItem): MediaItem? {
+        var looseCandidate: List<MediaItem> = emptyList()
+        var lastError: Exception? = null
+        for (query in TmdbTitle.searchVariants(item.title)) {
+            val found = try {
+                searchSync(query)
+            } catch (e: Exception) {
+                lastError = e
+                continue
+            }
+            if (looseCandidate.isEmpty()) looseCandidate = found
+            matchExact(item, found, query)?.let { return it }
+        }
+        if (lastError != null && looseCandidate.isEmpty()) throw lastError
+        return if (TmdbTitle.preferredType(item.title) != null) null else matchLoose(item, looseCandidate)
+    }
+
+    fun findBest(
+        item: MediaItem,
+        onSuccess: (MediaItem?) -> Unit,
+        onError: (Exception) -> Unit
+    ) {
+        async({ findBestSync(item) }, onSuccess, onError)
     }
 
     /**
@@ -462,8 +517,7 @@ object TmdbRepository {
         selected.forEach { item ->
             enrichExecutor.submit {
                 try {
-                    val found = searchSync(item.title)
-                    val match = bestMatch(item, found)
+                    val match = findBestSync(item)
                     if (match != null) {
                         val tmdbPoster = match.tmdbPosterPath ?: match.posterPath
                         val tmdbBackdrop = match.tmdbBackdropPath ?: match.backdropPath ?: tmdbPoster
@@ -474,7 +528,9 @@ object TmdbRepository {
                             onItem(item.copy(
                                 tmdbPosterPath = tmdbPoster,
                                 tmdbBackdropPath = tmdbBackdrop,
-                                tmdbLogoPath = logo ?: item.tmdbLogoPath
+                                tmdbLogoPath = logo ?: item.tmdbLogoPath,
+                                tmdbVoteAverage = match.voteAverage.takeIf { it > 0 } ?: item.tmdbVoteAverage,
+                                tmdbOverview = match.overview.ifBlank { item.tmdbOverview }
                             ))
                         }
                     }

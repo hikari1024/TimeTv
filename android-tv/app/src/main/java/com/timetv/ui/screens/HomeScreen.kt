@@ -3,6 +3,7 @@
 package com.timetv.ui.screens
 
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -13,15 +14,21 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
@@ -33,6 +40,7 @@ import com.timetv.data.SourceRepository
 import com.timetv.data.SourceStore
 import com.timetv.data.TmdbRepository
 import com.timetv.ui.AppRouter
+import com.timetv.ui.LocalTvFocusEnabled
 import com.timetv.ui.MainTab
 import com.timetv.ui.Screen
 import com.timetv.ui.TvColors
@@ -48,7 +56,9 @@ import com.timetv.ui.TvTopNav
 fun HomeScreen(
     router: AppRouter,
     sourcesVersion: Int,
-    keysVersion: Int
+    keysVersion: Int,
+    /** 首页被详情 / 搜索 / 播放器覆盖时为 false：保留内容与滚动状态，但从焦点树中移除 */
+    active: Boolean = true
 ) {
     val site = SourceStore.activeSite()
     var data by remember { mutableStateOf<HomeData?>(null) }
@@ -63,6 +73,9 @@ fun HomeScreen(
     val topNavFocus = remember { FocusRequester() }
     val rowFocusRequesters = remember { mutableMapOf<String, FocusRequester>() }
     var lastFocusedKey by remember { mutableStateOf<String?>(null) }
+    val homeScroll = rememberScrollState()
+    // 首屏时导航透明地浮在 Hero 上；开始向下滚动后改为实底，避免 Hero 文字从导航后透出。
+    val navOpaque by remember { derivedStateOf { homeScroll.value > 8 } }
 
     LaunchedEffect(site?.key, sourcesVersion, keysVersion, reload) {
         loading = true
@@ -123,6 +136,7 @@ fun HomeScreen(
 
     // 数据就绪后自动给首个可交互项焦点
     LaunchedEffect(data?.hero?.size, data?.rows?.size) {
+        if (!active) return@LaunchedEffect
         val current = data ?: return@LaunchedEffect
         if (current.hero.isNotEmpty()) runCatching { heroFocus.requestFocus() }
         else if (current.rows.isNotEmpty()) runCatching {
@@ -136,15 +150,8 @@ fun HomeScreen(
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        TvTopNav(
-            tabs = MainTab.entries.map { it.label },
-            selectedIndex = 0,
-            onSelect = { idx -> router.goMain(MainTab.entries[idx].screen) },
-            modifier = Modifier.padding(horizontal = TvSafe.Horizontal),
-            selectedFocusRequester = topNavFocus
-        )
-
+    CompositionLocalProvider(LocalTvFocusEnabled provides active) {
+    Box(modifier = Modifier.fillMaxSize()) {
         when {
             site == null -> TvStateBox(
                 title = "尚未配置内容源",
@@ -168,9 +175,10 @@ fun HomeScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
+                        .verticalScroll(homeScroll)
                         .focusGroup()
                         .focusRequester(contentFocus)
+                        .focusProperties { canFocus = active }
                         .padding(bottom = TvSafe.Bottom)
                 ) {
                     if (loaded.hero.isNotEmpty()) {
@@ -178,13 +186,16 @@ fun HomeScreen(
                             items = loaded.hero,
                             onSelect = { item ->
                                 contentFocus.saveFocusedChild()
-                                router.push(Screen.Detail(item))
+                                router.push(Screen.Detail(item, fromHome = true))
                             },
                             heroFocus = heroFocus,
                             onFocused = { lastFocusedKey = "hero" },
                             navUpFocus = topNavFocus
                         )
                         Spacer(Modifier.height(14.dp))
+                    } else {
+                        // 没有 Hero 时，内容从悬浮导航下方开始，避免第一排被导航遮住。
+                        Spacer(Modifier.height(TvSafe.NavHeight + 12.dp))
                     }
                     if (loaded.rows.isEmpty()) {
                         TvStateBox(
@@ -200,7 +211,7 @@ fun HomeScreen(
                                 row = row,
                                 onItemClick = { item ->
                                     contentFocus.saveFocusedChild()
-                                    router.push(Screen.Detail(item))
+                                    router.push(Screen.Detail(item, fromHome = true))
                                 },
                                 firstItemFocus = if (index == 0 && loaded.hero.isEmpty()) firstRowFocus else null,
                                 posterOnly = true,
@@ -219,6 +230,31 @@ fun HomeScreen(
                 }
             }
         }
+        // 导航叠在大海报之上而不是占用布局高度：首页首屏更沉浸，返回首页时焦点路径不变。
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .fillMaxWidth()
+                .then(
+                    if (navOpaque) Modifier.background(TvColors.Bg)
+                    else Modifier.background(
+                        Brush.verticalGradient(
+                            0f to Color(0xE607090D),
+                            0.58f to Color(0x8007090D),
+                            1f to Color.Transparent
+                        )
+                    )
+                )
+                .padding(horizontal = TvSafe.Horizontal)
+        ) {
+            TvTopNav(
+                tabs = MainTab.entries.map { it.label },
+                selectedIndex = 0,
+                onSelect = { idx -> router.goMain(MainTab.entries[idx].screen) },
+                selectedFocusRequester = topNavFocus
+            )
+        }
+    }
     }
 }
 

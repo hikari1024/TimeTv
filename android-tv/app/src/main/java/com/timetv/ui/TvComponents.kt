@@ -136,6 +136,7 @@ fun TvButton(
     fontSize: Int = 17,
     horizontalPadding: Dp = 26.dp
 ) {
+    val focusEnabled = LocalTvFocusEnabled.current
     val focusRequester = remember { FocusRequester() }
     LaunchedEffect(focused) {
         if (focused) runCatching { focusRequester.requestFocus() }
@@ -143,7 +144,8 @@ fun TvButton(
     Button(
         onClick = onClick,
         modifier = modifier
-            .then(if (focused) Modifier.focusRequester(focusRequester) else Modifier),
+            .then(if (focused) Modifier.focusRequester(focusRequester) else Modifier)
+            .focusProperties { canFocus = focusEnabled },
         enabled = enabled,
         shape = ButtonDefaults.shape(shape = TvFocus.SmallShape),
         colors = if (primary) {
@@ -183,9 +185,10 @@ fun TvCard(
     useGlow: Boolean = true,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val focusEnabled = LocalTvFocusEnabled.current
     Card(
         onClick = onClick,
-        modifier = modifier,
+        modifier = modifier.focusProperties { canFocus = focusEnabled },
         shape = CardDefaults.shape(shape = shape),
         colors = TvFocus.cardColors(),
         scale = scale,
@@ -215,6 +218,7 @@ fun TvTopNav(
     modifier: Modifier = Modifier,
     selectedFocusRequester: FocusRequester? = null
 ) {
+    val focusEnabled = LocalTvFocusEnabled.current
     val requesters = remember(tabs.size, selectedIndex, selectedFocusRequester) {
         List(tabs.size) { index ->
             if (index == selectedIndex && selectedFocusRequester != null) {
@@ -257,6 +261,7 @@ fun TvTopNav(
                         .padding(horizontal = 8.dp)
                         .focusRequester(requesters[index])
                         .focusProperties {
+                            canFocus = focusEnabled
                             // 显式左右映射：任何盒子上都能用左右键切换菜单
                             left = requesters.getOrNull(index - 1) ?: FocusRequester.Default
                             right = requesters.getOrNull(index + 1) ?: FocusRequester.Default
@@ -471,6 +476,7 @@ fun TvMediaRow(
     onFocusKeyChanged: ((String) -> Unit)? = null,
     firstItemNavUpFocus: FocusRequester? = null
 ) {
+    val focusEnabled = LocalTvFocusEnabled.current
     Column(modifier = modifier.fillMaxWidth()) {
         Text(
             text = row.title,
@@ -482,12 +488,14 @@ fun TvMediaRow(
         LazyRow(
             modifier = Modifier
                 .fillMaxWidth()
+                .focusProperties { canFocus = focusEnabled }
                 .focusRestorer(),
             contentPadding = PaddingValues(
                 start = TvSafe.Horizontal,
                 end = TvSafe.Horizontal,
-                top = 10.dp,
-                bottom = 18.dp
+                // 放大后的可见溢出约为高度的 8%，必须给上下留足空间，避免聚焦时被 LazyRow 裁切
+                top = if (borderless) 26.dp else 10.dp,
+                bottom = if (borderless) 30.dp else 18.dp
             ),
             horizontalArrangement = Arrangement.spacedBy(TvSafe.CardGap)
         ) {
@@ -620,27 +628,47 @@ fun TvHeroCarousel(
                                 )
                             )
                     )
+                    // 底部渐变：让 Hero 的图片自然溶入页面背景，避免在片单上方出现一条硬边。
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    0f to Color.Transparent,
+                                    0.48f to Color.Transparent,
+                                    0.78f to Color(0x9907090D),
+                                    1f to TvColors.Bg
+                                )
+                            )
+                    )
                     Column(
                         modifier = Modifier
                             .align(Alignment.BottomStart)
                             .fillMaxWidth(0.66f)
                             .padding(horizontal = TvSafe.Horizontal, vertical = 30.dp)
                     ) {
-                        HeroArtworkTitle(item)
+                        TvArtworkTitle(
+                            logoUrl = TmdbRepository.logoUrl(item.tmdbLogoPath),
+                            title = item.title
+                        )
                         Spacer(Modifier.height(8.dp))
                         val meta = buildList {
                             if (item.year.isNotBlank()) add(item.year)
-                            if (item.voteAverage > 0) add("★ ${item.rating}")
-                            if (item.remarks.isNotBlank()) add(item.remarks)
+                            if (item.tmdbVoteAverage > 0) {
+                                add("TMDB ★ ${String.format("%.1f", item.tmdbVoteAverage)}")
+                            } else if (item.voteAverage > 0) {
+                                add("★ ${item.rating}")
+                            }
                         }.joinToString("  ·  ")
                         if (meta.isNotBlank()) {
                             Text(text = meta, fontSize = 15.sp, color = TvColors.Gold)
                         }
-                        if (item.overview.isNotBlank()) {
+                        val heroOverview = item.tmdbOverview.ifBlank { item.overview }
+                        if (heroOverview.isNotBlank()) {
                             Spacer(Modifier.height(8.dp))
                             Text(
-                                text = item.overview,
-                                fontSize = 14.sp,
+                                text = heroOverview,
+                                fontSize = 15.sp,
                                 color = TvColors.TextSecondary,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
@@ -673,28 +701,34 @@ fun TvHeroCarousel(
     }
 }
 
-/** 首页 Hero 标题：优先显示 TMDB 艺术字 Logo，无 Key、无 Logo 或加载失败时回退到纯文本 */
+/** 首页 Hero / 详情页标题：优先显示 TMDB 艺术字 Logo，无 Key、无 Logo 或加载失败时回退到纯文本 */
 @Composable
-private fun HeroArtworkTitle(item: MediaItem) {
-    val logoUrl = TmdbRepository.logoUrl(item.tmdbLogoPath)
+fun TvArtworkTitle(
+    logoUrl: String?,
+    title: String,
+    modifier: Modifier = Modifier,
+    width: Dp = 440.dp,
+    height: Dp = 112.dp,
+    fontSize: Int = 34
+) {
     if (logoUrl == null) {
-        HeroFallbackTitle(item)
+        ArtworkFallbackTitle(title, fontSize, modifier)
         return
     }
     SubcomposeAsyncImage(
         model = logoUrl,
-        contentDescription = item.title,
+        contentDescription = title,
         contentScale = ContentScale.Fit,
         alignment = Alignment.BottomStart,
-        modifier = Modifier.width(440.dp).height(112.dp),
+        modifier = modifier.width(width).height(height),
         loading = {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomStart) {
-                HeroFallbackTitle(item)
+                ArtworkFallbackTitle(title, fontSize)
             }
         },
         error = {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomStart) {
-                HeroFallbackTitle(item)
+                ArtworkFallbackTitle(title, fontSize)
             }
         },
         success = { SubcomposeAsyncImageContent() }
@@ -702,14 +736,15 @@ private fun HeroArtworkTitle(item: MediaItem) {
 }
 
 @Composable
-private fun HeroFallbackTitle(item: MediaItem) {
+private fun ArtworkFallbackTitle(title: String, fontSize: Int, modifier: Modifier = Modifier) {
     Text(
-        text = item.title,
-        fontSize = 34.sp,
+        text = title,
+        fontSize = fontSize.sp,
         fontWeight = FontWeight.Black,
         color = TvColors.TextPrimary,
         maxLines = 2,
-        overflow = TextOverflow.Ellipsis
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier
     )
 }
 
@@ -922,6 +957,8 @@ fun TvChoiceDialog(
             modifier = Modifier
                 .focusRestorer { listFocus }
                 .heightIn(max = 360.dp),
+            // 给首尾项放大后的描边与光晕留出空间，否则选中最上 / 最下一项时会被列表视口裁掉。
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 20.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             itemsIndexed(options) { index, (label, value) ->

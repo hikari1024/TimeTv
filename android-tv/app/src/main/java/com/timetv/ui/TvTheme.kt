@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -33,6 +34,12 @@ object TvColors {
     val Success = Color(0xFF4ADE80)
     val Warning = Color(0xFFFBBF24)
 }
+
+/**
+ * 从首页打开详情 / 搜索 / 播放时首页组合树会保留在底层。底层控件必须从焦点树中移除，
+ * 否则遥控器向上移动可能落到不可见的首页导航或海报上，造成当前页看似无法继续滚动。
+ */
+val LocalTvFocusEnabled = staticCompositionLocalOf { true }
 
 /** TV 安全区：避免电视过扫描裁切，同时给焦点放大留出空间 */
 object TvSafe {
@@ -150,8 +157,9 @@ object TvFocus {
 
     fun borderlessCardScale(): CardScale = CardDefaults.scale(
         scale = 1f,
-        focusedScale = 1.065f,
-        pressedScale = 1.03f
+        // 首页海报无边框与光晕，聚焦只靠缩放；放大到 1.16 才有明显的主次反馈。
+        focusedScale = 1.16f,
+        pressedScale = 1.05f
     )
 
     @ReadOnlyComposable
