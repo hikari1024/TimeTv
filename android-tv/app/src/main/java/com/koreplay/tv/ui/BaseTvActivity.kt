@@ -57,7 +57,7 @@ abstract class BaseTvActivity : AppCompatActivity() {
                 return true
             }
             lastBackPress = now
-            toast("再按一次返回键退出 Koreplay TV")
+            toast("再按一次返回键退出 TimeTv")
             return true
         }
         return false

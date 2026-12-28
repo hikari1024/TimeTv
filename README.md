@@ -29,9 +29,9 @@ Koreplay uses Trakt but is not endorsed or certified by Trakt.
 
 ---
 
-## Koreplay TV（Android TV 客户端）
+## TimeTv（Android TV 客户端）
 
-基于本仓库生态新增的 **Android TV 影视客户端**，工程位于 [`android-tv/`](./android-tv/)。
+基于本仓库生态新增的 **TimeTv Android TV 影视客户端**，工程位于 [`android-tv/`](./android-tv/)。
 
 ### 特性
 - **32 位 Android TV 兼容**：`minSdk 21`，纯 Kotlin/Java 实现，无 64 位独占 native 库，`abiFilters = armeabi-v7a`，声明 `LEANBACK_LAUNCHER` 与 `android.software.leanback`

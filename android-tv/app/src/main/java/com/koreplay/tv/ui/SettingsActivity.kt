@@ -113,8 +113,8 @@ class SettingsActivity : BaseTvActivity() {
             buildRows()
             rowsBox.getChildAt(4)?.requestFocus()
         }
-        addRow(getString(R.string.settings_about_title), getString(R.string.settings_about_desc), "v1.0.0-tv") {
-            toast("基于 Koreplay-site 构建的 Android TV 客户端（32 位兼容）")
+        addRow(getString(R.string.settings_about_title), getString(R.string.settings_about_desc), "v0.0.1") {
+            toast("TimeTv · Android TV 客户端 v0.0.1（32 位兼容）")
         }
     }
 

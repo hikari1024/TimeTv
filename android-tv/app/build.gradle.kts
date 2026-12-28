@@ -20,7 +20,7 @@ android {
         minSdk = 21
         targetSdk = 34
         versionCode = 1
-        versionName = "1.0.0-tv"
+        versionName = "0.0.1"
         buildConfigField("String", "TMDB_API_KEY", "\"$tmdbKey\"")
         // 纯 Kotlin/Java 实现，无 64 位独占 native 库，兼容 32 位 armeabi-v7a Android TV
         ndk {
@@ -28,8 +28,23 @@ android {
         }
     }
 
+    // 发布签名信息只从 gitignored 的 local.properties 读取，不进仓库
+    signingConfigs {
+        if (localProps.getProperty("SIGNING_STORE_FILE") != null) {
+            create("releaseSigning") {
+                storeFile = rootProject.file(localProps.getProperty("SIGNING_STORE_FILE"))
+                storePassword = localProps.getProperty("SIGNING_STORE_PASSWORD")
+                keyAlias = localProps.getProperty("SIGNING_KEY_ALIAS")
+                keyPassword = localProps.getProperty("SIGNING_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
+            if (localProps.getProperty("SIGNING_STORE_FILE") != null) {
+                signingConfig = signingConfigs.getByName("releaseSigning")
+            }
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }

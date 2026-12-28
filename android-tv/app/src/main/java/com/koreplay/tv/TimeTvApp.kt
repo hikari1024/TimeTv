@@ -7,7 +7,7 @@ import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.koreplay.tv.data.SettingsStore
 
-class KoreplayApp : Application(), ImageLoaderFactory {
+class TimeTvApp : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
         SettingsStore.init(this)

@@ -4,3 +4,6 @@ android-tv/local.properties
 android-tv/.gradle/
 android-tv/build/
 android-tv/app/build/
+
+*.jks
+*.keystore

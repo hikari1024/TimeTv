@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Koreplay TV</string>
+    <string name="app_name">TimeTv</string>
     <string name="nav_home">首页</string>
     <string name="nav_movies">电影</string>
     <string name="nav_tv">剧集</string>
@@ -25,8 +25,8 @@
     <string name="settings_region_title">地区</string>
     <string name="settings_lang_title">数据语言</string>
     <string name="settings_quality_title">图片清晰度</string>
-    <string name="settings_about_title">关于 Koreplay TV</string>
-    <string name="settings_about_desc">基于 Koreplay-site 构建的 Android TV 客户端 · 32 位兼容 · 遥控器焦点适配</string>
+    <string name="settings_about_title">关于 TimeTv</string>
+    <string name="settings_about_desc">TimeTv · Android TV 客户端 · 32 位兼容 · 遥控器焦点适配</string>
     <string name="hint_dpad">使用方向键移动焦点，OK 确认，返回键退出</string>
     <string name="hint_keyboard">使用遥控器方向键选择字符，OK 输入，DEL 删除</string>
     <string name="search_hint">输入影片 / 剧集名称</string>
