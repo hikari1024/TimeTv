@@ -1,0 +1,353 @@
+package com.koreplay.tv.data
+
+import android.os.Handler
+import android.os.Looper
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
+
+object TmdbRepository {
+    private const val API = "https://api.themoviedb.org/3"
+    private const val IMG = "https://image.tmdb.org/t/p/"
+    private val executor = Executors.newFixedThreadPool(4)
+    private val main = Handler(Looper.getMainLooper())
+
+    private fun <T> async(callable: Callable<T>, onSuccess: (T) -> Unit, onError: (Exception) -> Unit) {
+        executor.submit {
+            try {
+                val result = callable.call()
+                main.post { onSuccess(result) }
+            } catch (e: Exception) {
+                main.post { onError(e) }
+            }
+        }
+    }
+
+    fun posterUrl(path: String?): String? = path?.let {
+        IMG + (if (SettingsStore.highQuality()) "original" else "w500") + it
+    }
+
+    fun backdropUrl(path: String?, high: Boolean = false): String? = path?.let {
+        IMG + when {
+            high || SettingsStore.highQuality() -> "original"
+            else -> "w1280"
+        } + it
+    }
+
+    fun profileUrl(path: String?): String? = path?.let { IMG + "w342" + it }
+
+    private fun get(path: String, extraQuery: String = ""): JSONObject {
+        val key = SettingsStore.apiKey()
+        if (key.isBlank()) throw IllegalStateException("MISSING_API_KEY")
+        val sep = if (path.contains("?")) "&" else "?"
+        val url = URL("$API$path${sep}api_key=${URLEncoder.encode(key, "UTF-8")}$extraQuery")
+        val conn = (url.openConnection() as HttpURLConnection).apply {
+            connectTimeout = 15000
+            readTimeout = 20000
+            requestMethod = "GET"
+            setRequestProperty("Accept", "application/json")
+        }
+        return try {
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { it.readText() }
+            if (code == 401) throw IllegalStateException("INVALID_API_KEY")
+            if (code !in 200..299) throw IllegalStateException("HTTP_$code: ${body.take(200)}")
+            JSONObject(body)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    /**
+     * 校验用户填写的 v3 Key 是否可用。使用 /3/configuration 这个只读接口，
+     * 401 表示 Key 无效，2xx 表示有效；网络异常单独反馈，不误判为 Key 错误。
+     */
+    const val KEY_VALID = 1
+    const val KEY_INVALID = 0
+    const val KEY_NETWORK_ERROR = 2
+
+    fun validateApiKey(key: String, onResult: (state: Int, message: String) -> Unit) {
+        executor.submit {
+            val result: Pair<Int, String> = try {
+                val conn = (URL("$API/configuration?api_key=${URLEncoder.encode(key.trim(), "UTF-8")}")
+                    .openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 12000
+                    readTimeout = 15000
+                    requestMethod = "GET"
+                    setRequestProperty("Accept", "application/json")
+                }
+                try {
+                    when (val code = conn.responseCode) {
+                        200 -> KEY_VALID to "Key 有效，已保存"
+                        401 -> KEY_INVALID to "Key 无效，请检查后重新输入"
+                        else -> KEY_NETWORK_ERROR to "TMDB 返回 HTTP $code，Key 已本地保存"
+                    }
+                } finally {
+                    conn.disconnect()
+                }
+            } catch (e: Exception) {
+                KEY_NETWORK_ERROR to "网络不可达，Key 已本地保存，稍后会自动生效"
+            }
+            main.post { onResult(result.first, result.second) }
+        }
+    }
+
+    private fun languageQuery(): String =
+        "&language=${URLEncoder.encode(SettingsStore.language(), "UTF-8")}" +
+            "&region=${URLEncoder.encode(SettingsStore.region(), "UTF-8")}"
+
+    private fun parseItems(arr: JSONArray, forcedType: String? = null): List<MediaItem> {
+        val out = mutableListOf<MediaItem>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val title = o.optString("title", "").ifBlank { o.optString("name", "") }
+            val type = forcedType ?: when {
+                o.has("title") || o.optString("media_type") == "movie" -> "movie"
+                o.has("name") || o.optString("media_type") == "tv" -> "tv"
+                else -> "movie"
+            }
+            val genres = o.optJSONArray("genre_ids")?.let { g ->
+                (0 until g.length()).mapNotNull { g.optInt(it) }
+            } ?: emptyList()
+            val id = o.optInt("id", -1)
+            if (id < 0 || title.isBlank()) continue
+            out.add(
+                MediaItem(
+                    id = id,
+                    mediaType = type,
+                    title = title,
+                    overview = o.optString("overview", ""),
+                    posterPath = o.optString("poster_path", "").ifBlank { null },
+                    backdropPath = o.optString("backdrop_path", "").ifBlank { null },
+                    voteAverage = o.optDouble("vote_average", 0.0),
+                    releaseDate = o.optString("release_date", "").ifBlank { o.optString("first_air_date", "") },
+                    genreIds = genres,
+                    popularity = o.optDouble("popularity", 0.0),
+                    seasonCount = o.optInt("number_of_seasons", 0)
+                )
+            )
+        }
+        return out
+    }
+
+    fun loadHome(onSuccess: (HomeData) -> Unit, onError: (Exception) -> Unit) {
+        async({
+            val hero = parseItems(
+                get("/trending/all/week", languageQuery()).optJSONArray("results") ?: JSONArray()
+            ).filter { it.backdropPath != null }.take(8)
+
+            val rows = mutableListOf<MediaRow>()
+            val trending = parseItems(
+                get("/trending/all/week", languageQuery()).optJSONArray("results") ?: JSONArray()
+            )
+            if (trending.isNotEmpty()) rows.add(MediaRow("本周热播", trending, ranked = true))
+
+            val nowPlaying = parseItems(
+                get("/movie/now_playing", languageQuery() + "&page=1").optJSONArray("results") ?: JSONArray(),
+                "movie"
+            )
+            if (nowPlaying.isNotEmpty()) rows.add(MediaRow("正在热映", nowPlaying))
+
+            val topMovies = parseItems(
+                get("/movie/top_rated", languageQuery() + "&page=1").optJSONArray("results") ?: JSONArray(),
+                "movie"
+            )
+            if (topMovies.isNotEmpty()) rows.add(MediaRow("影史高分电影", topMovies))
+
+            val popularTv = parseItems(
+                get("/tv/popular", languageQuery() + "&page=1").optJSONArray("results") ?: JSONArray(),
+                "tv"
+            )
+            if (popularTv.isNotEmpty()) rows.add(MediaRow("热门剧集", popularTv))
+
+            val topTv = parseItems(
+                get("/tv/top_rated", languageQuery() + "&page=1").optJSONArray("results") ?: JSONArray(),
+                "tv"
+            )
+            if (topTv.isNotEmpty()) rows.add(MediaRow("高分剧集", topTv))
+
+            HomeData(hero, rows)
+        }, onSuccess, onError)
+    }
+
+    fun loadCategory(
+        category: String,
+        onSuccess: (List<MediaRow>) -> Unit,
+        onError: (Exception) -> Unit
+    ) {
+        async({
+            val rows = mutableListOf<MediaRow>()
+            if (category == "movie") {
+                rows += MediaRow(
+                    "热门电影",
+                    parseItems(get("/movie/popular", languageQuery()).optJSONArray("results") ?: JSONArray(), "movie"),
+                    ranked = true
+                )
+                rows += MediaRow(
+                    "正在热映",
+                    parseItems(get("/movie/now_playing", languageQuery()).optJSONArray("results") ?: JSONArray(), "movie")
+                )
+                rows += MediaRow(
+                    "高分电影",
+                    parseItems(get("/movie/top_rated", languageQuery()).optJSONArray("results") ?: JSONArray(), "movie")
+                )
+            } else {
+                rows += MediaRow(
+                    "热门剧集",
+                    parseItems(get("/tv/popular", languageQuery()).optJSONArray("results") ?: JSONArray(), "tv"),
+                    ranked = true
+                )
+                rows += MediaRow(
+                    "今日播出",
+                    parseItems(get("/tv/airing_today", languageQuery()).optJSONArray("results") ?: JSONArray(), "tv")
+                )
+                rows += MediaRow(
+                    "高分剧集",
+                    parseItems(get("/tv/top_rated", languageQuery()).optJSONArray("results") ?: JSONArray(), "tv")
+                )
+            }
+            rows.filter { it.items.isNotEmpty() }
+        }, onSuccess, onError)
+    }
+
+    fun loadDetail(
+        type: String,
+        id: Int,
+        onSuccess: (MediaDetail) -> Unit,
+        onError: (Exception) -> Unit
+    ) {
+        async({
+            val append = "&append_to_response=images,videos,credits,similar,recommendations" +
+                "&include_image_language=${URLEncoder.encode("zh,en,null", "UTF-8")}"
+            val o = get("/$type/$id", languageQuery() + append)
+
+            val title = o.optString("title", "").ifBlank { o.optString("name", "") }
+            val item = MediaItem(
+                id = o.optInt("id", id),
+                mediaType = type,
+                title = title,
+                overview = o.optString("overview", ""),
+                posterPath = o.optString("poster_path", "").ifBlank { null },
+                backdropPath = o.optString("backdrop_path", "").ifBlank { null },
+                voteAverage = o.optDouble("vote_average", 0.0),
+                releaseDate = o.optString("release_date", "").ifBlank { o.optString("first_air_date", "") },
+                genreIds = emptyList(),
+                popularity = o.optDouble("popularity", 0.0),
+                seasonCount = o.optInt("number_of_seasons", 0)
+            )
+
+            val genres = o.optJSONArray("genres")?.let { g ->
+                (0 until g.length()).mapNotNull { g.optJSONObject(it)?.optString("name")?.takeIf { n -> n.isNotBlank() } }
+            } ?: emptyList()
+
+            val cast = o.optJSONObject("credits")?.optJSONArray("cast")?.let { c ->
+                (0 until c.length()).mapNotNull { i ->
+                    val p = c.optJSONObject(i) ?: return@mapNotNull null
+                    CastMember(
+                        name = p.optString("name", ""),
+                        character = p.optString("character", ""),
+                        profilePath = p.optString("profile_path", "").ifBlank { null }
+                    )
+                }.take(12)
+            } ?: emptyList()
+
+            val videos = o.optJSONObject("videos")?.optJSONArray("results")?.let { v ->
+                (0 until v.length()).mapNotNull { i ->
+                    val p = v.optJSONObject(i) ?: return@mapNotNull null
+                    if (p.optString("site") != "YouTube") return@mapNotNull null
+                    VideoItem(
+                        key = p.optString("key", ""),
+                        name = p.optString("name", ""),
+                        site = p.optString("site", ""),
+                        type = p.optString("type", "")
+                    )
+                }.filter { it.key.isNotBlank() }
+            } ?: emptyList()
+
+            val backdrops = o.optJSONObject("images")?.optJSONArray("backdrops")?.let { b ->
+                (0 until b.length()).mapNotNull { i ->
+                    b.optJSONObject(i)?.optString("file_path")?.ifBlank { null }
+                }
+            } ?: emptyList()
+
+            val seasons = o.optJSONArray("seasons")?.let { s ->
+                (0 until s.length()).mapNotNull { i ->
+                    val p = s.optJSONObject(i) ?: return@mapNotNull null
+                    val num = p.optInt("season_number", -1)
+                    if (num < 0) return@mapNotNull null
+                    SeasonInfo(
+                        seasonNumber = num,
+                        name = p.optString("name", "第 $num 季"),
+                        episodeCount = p.optInt("episode_count", 0),
+                        posterPath = p.optString("poster_path", "").ifBlank { null }
+                    )
+                }
+            } ?: emptyList()
+
+            val similarArr = o.optJSONObject("similar")?.optJSONArray("results")
+                ?: o.optJSONObject("recommendations")?.optJSONArray("results")
+                ?: JSONArray()
+            val similar = parseItems(similarArr).take(12)
+
+            MediaDetail(
+                item = item,
+                tagline = o.optString("tagline", ""),
+                runtime = o.optInt("runtime", o.optInt("episode_run_time", 0)),
+                genres = genres,
+                status = o.optString("status", ""),
+                homepage = o.optString("homepage", ""),
+                cast = cast,
+                videos = videos,
+                backdrops = backdrops.distinct(),
+                seasons = seasons,
+                similar = similar
+            )
+        }, onSuccess, onError)
+    }
+
+    fun loadSeason(
+        tvId: Int,
+        seasonNumber: Int,
+        onSuccess: (List<EpisodeInfo>) -> Unit,
+        onError: (Exception) -> Unit
+    ) {
+        async({
+            val arr = get("/tv/$tvId/season/$seasonNumber", languageQuery())
+                .optJSONArray("episodes") ?: JSONArray()
+            val out = mutableListOf<EpisodeInfo>()
+            for (i in 0 until arr.length()) {
+                val p = arr.optJSONObject(i) ?: continue
+                out.add(
+                    EpisodeInfo(
+                        episodeNumber = p.optInt("episode_number", i + 1),
+                        name = p.optString("name", "第 ${i + 1} 集"),
+                        overview = p.optString("overview", ""),
+                        stillPath = p.optString("still_path", "").ifBlank { null },
+                        runtime = p.optInt("runtime", 0),
+                        voteAverage = p.optDouble("vote_average", 0.0),
+                        seasonNumber = seasonNumber
+                    )
+                )
+            }
+            out
+        }, onSuccess, onError)
+    }
+
+    fun search(query: String, onSuccess: (List<MediaItem>) -> Unit, onError: (Exception) -> Unit) {
+        async({
+            if (query.isBlank()) return@async emptyList()
+            val encoded = URLEncoder.encode(query.trim(), "UTF-8")
+            parseItems(
+                get("/search/multi", languageQuery() + "&include_adult=false&query=$encoded")
+                    .optJSONArray("results") ?: JSONArray()
+            ).filter { it.mediaType == "movie" || it.mediaType == "tv" }
+        }, onSuccess, onError)
+    }
+}

@@ -1,0 +1,74 @@
+package com.koreplay.tv.data
+
+data class MediaItem(
+    val id: Int,
+    val mediaType: String, // "movie" | "tv"
+    val title: String,
+    val overview: String = "",
+    val posterPath: String? = null,
+    val backdropPath: String? = null,
+    val voteAverage: Double = 0.0,
+    val releaseDate: String = "",
+    val genreIds: List<Int> = emptyList(),
+    val popularity: Double = 0.0,
+    val seasonCount: Int = 0
+) {
+    val key: String get() = "$mediaType:$id"
+    val year: String get() = releaseDate.take(4)
+    val rating: String get() = if (voteAverage > 0) String.format("%.1f", voteAverage) else "—"
+}
+
+data class MediaRow(
+    val title: String,
+    val items: List<MediaItem>,
+    val ranked: Boolean = false
+)
+
+data class HomeData(
+    val hero: List<MediaItem> = emptyList(),
+    val rows: List<MediaRow> = emptyList()
+)
+
+data class CastMember(
+    val name: String,
+    val character: String,
+    val profilePath: String?
+)
+
+data class VideoItem(
+    val key: String,
+    val name: String,
+    val site: String,
+    val type: String
+)
+
+data class SeasonInfo(
+    val seasonNumber: Int,
+    val name: String,
+    val episodeCount: Int,
+    val posterPath: String?
+)
+
+data class EpisodeInfo(
+    val episodeNumber: Int,
+    val name: String,
+    val overview: String,
+    val stillPath: String?,
+    val runtime: Int,
+    val voteAverage: Double,
+    val seasonNumber: Int
+)
+
+data class MediaDetail(
+    val item: MediaItem,
+    val tagline: String = "",
+    val runtime: Int = 0,
+    val genres: List<String> = emptyList(),
+    val status: String = "",
+    val homepage: String = "",
+    val cast: List<CastMember> = emptyList(),
+    val videos: List<VideoItem> = emptyList(),
+    val backdrops: List<String> = emptyList(),
+    val seasons: List<SeasonInfo> = emptyList(),
+    val similar: List<MediaItem> = emptyList()
+)

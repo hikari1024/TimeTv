@@ -26,3 +26,38 @@ Koreplay uses Trakt but is not endorsed or certified by Trakt.
 此仓库发布 Koreplay 官网（同时服务 PC 桌面端与 Android 移动端）、Android 插件市场索引、桌面端安装包、隐私政策及 Trakt 接入说明。
 
 **Android 端已达成千星目标并遵循 AGPL-3.0 协议开源**：源码、安装包发布与移动端问题反馈均已迁移至 [ingriddaleusag-dotcom/Koreplay](https://github.com/ingriddaleusag-dotcom/Koreplay)。**Android 源码仓库满 888 Star 将解锁 PC 端开源**，欢迎前往点亮 ★ Star！
+
+---
+
+## Koreplay TV（Android TV 客户端）
+
+基于本仓库生态新增的 **Android TV 影视客户端**，工程位于 [`android-tv/`](./android-tv/)。
+
+### 特性
+- **32 位 Android TV 兼容**：`minSdk 21`，纯 Kotlin/Java 实现，无 64 位独占 native 库，`abiFilters = armeabi-v7a`，声明 `LEANBACK_LAUNCHER` 与 `android.software.leanback`
+- **完整遥控器焦点适配**：全局焦点引擎统一处理放大/抬升/描边、横向行平滑居中、纵向滚动跟随、显式上下行列焦点映射、焦点位置记忆；支持方向键 / OK / 返回 / 媒体按键
+- **Apple TV / Netflix 风格 UI**：全屏 Hero 轮播、2:3 高清海报行、排名徽章、详情页高清横幅与海报、高清剧照画廊（原图全屏查看，左右键切换）、演员表、剧集季切换与分集列表、相似推荐
+- **TMDB API 驱动**：趋势榜、热映、高分电影/剧集、搜索、详情、剧照与分集均来自 TMDB；图片使用 `w500 / w1280 / original` 多档清晰度
+- **可配置播放源**：设置中填写直链或 URL 模板（`{id}` `{type}` `{season}` `{episode}` `{title}`），播放器支持 HLS/MP4 与遥控器快进快退
+- **本地片单**：收藏状态持久化在设备本地
+
+### 构建
+```bash
+cd android-tv
+# 在 local.properties 中写入：
+# sdk.dir=/path/to/Android/Sdk
+# TMDB_API_KEY=你的 TMDB v3 API Key（可选，也可在 TV 端「设置」中填写）
+./gradlew assembleDebug
+# 产物：app/build/outputs/apk/debug/app-debug.apk
+```
+> 仓库不含任何 API Key 或播放源地址；TV 端「设置」页可直接输入 TMDB API Key 与播放源模板。
+
+### 遥控器操作
+| 按键 | 行为 |
+| --- | --- |
+| 方向键 | 移动焦点（卡片放大高亮，横向行自动居中） |
+| OK / 确认 | 打开详情 / 播放 / 确认输入 |
+| 返回 | 关闭弹层或返回上一页；首页连按两次退出 |
+| 详情页 ← → | 全屏剧照画廊切换 |
+| 播放页 OK / ← → / ↑ ↓ | 暂停播放 / ±10 秒 / ±60 秒 |
+

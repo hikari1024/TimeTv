@@ -1,0 +1,13 @@
+<resources>
+    <item name="tv_focus_card" type="id" />
+    <item name="tv_focus_scale" type="id" />
+    <item name="tv_focus_scroll" type="id" />
+    <item name="tv_scroll_container" type="id" />
+    <item name="tv_focus_border" type="id" />
+    <item name="hero_watchlist" type="id" />
+    <item name="media_row_recycler" type="id" />
+    <item name="editor_title" type="id" />
+    <item name="editor_status" type="id" />
+    <item name="editor_toggle_mask" type="id" />
+    <item name="editor_clear" type="id" />
+</resources>
