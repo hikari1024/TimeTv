@@ -69,7 +69,7 @@ private data class SettingRow(
 )
 
 @Composable
-fun SettingsScreen(router: AppRouter) {
+fun SettingsScreen(router: AppRouter, sourcesVersion: Int = 0) {
     var dialog by remember { mutableStateOf<SettingsDialog?>(null) }
     var status by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
@@ -77,6 +77,7 @@ fun SettingsScreen(router: AppRouter) {
     val firstFocus = remember { FocusRequester() }
 
     LaunchedEffect(Unit) { runCatching { firstFocus.requestFocus() } }
+    LaunchedEffect(sourcesVersion) { if (sourcesVersion > 0) refreshTick++ }
 
     fun closeDialog() {
         dialog = null
@@ -100,7 +101,7 @@ fun SettingsScreen(router: AppRouter) {
             return
         }
         busy = true
-        status = "正在拉取并解析配置…"
+        status = "正在拉取并解析配置（含中文域名与加密订阅）…"
         SourceRepository.fetchSubscription(value,
             onSuccess = { sites ->
                 busy = false
@@ -109,7 +110,9 @@ fun SettingsScreen(router: AppRouter) {
                 router.notifySourcesChanged()
                 refreshTick++
                 closeDialog()
-                router.toast("已导入 ${sites.count { it.supported }} 个可加载站点 / 共 ${sites.size} 个")
+                val usable = sites.count { it.supported }
+                router.toast(if (usable > 0) "已导入 $usable 个可加载站点 / 共 ${sites.size} 个"
+                else "已导入 ${sites.size} 个站点，均为脚本类源（需脚本运行时）")
             },
             onError = { e ->
                 busy = false
@@ -357,7 +360,7 @@ fun SettingsScreen(router: AppRouter) {
         )
         SettingsDialog.AddSubscription -> TvInputDialog(
             title = "添加内容源订阅",
-            description = "支持 TVBox 配置地址、base64 配置，或单个 API 地址",
+            description = "支持 TVBox 配置、base64、加密订阅、中文域名或单个 API 地址",
             hint = "https://... 配置订阅地址",
             statusText = status,
             onConfirm = { addSubscription(it) },

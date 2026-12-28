@@ -47,7 +47,7 @@ Koreplay uses Trakt but is not endorsed or certified by Trakt.
 
 ### 内容源支持范围
 
-订阅地址支持 TVBox 生态的配置格式（JSON 或 base64(JSON)，读取 `sites[]`），也支持直接填一个单站点 API 地址。
+订阅地址支持 TVBox 生态的配置格式（JSON 或 base64(JSON)，读取 `sites[]`）、图载加密订阅（如嗷呜系，调用订阅同源 `/api/decode.php` 还原明文）、中文 / IDN 域名（自动转 punycode），也支持直接填一个单站点 API 地址。请求使用 TVBox 通用 `okhttp/3.12.1` UA 并手动跟随 http→https 跨协议重定向。
 
 | 站点类型 | 说明 | 当前版本 |
 | --- | --- | --- |
@@ -58,7 +58,7 @@ Koreplay uses Trakt but is not endorsed or certified by Trakt.
 
 > 说明：猫源与 py 源大多以 `type=3` + `ext`（`.js` / `.jar` / `.py`）形式提供，必须靠 QuickJS/Rhino/Python 运行时执行。为保持 32 位兼容与「无 native so」，本版本不引入脚本引擎；订阅中这类站点会被识别并列出，但不会加载内容。后续若引入 `armeabi-v7a` 版脚本运行时可平滑补齐。
 
-配置入口：**设置 → 内容源订阅 → 添加订阅地址**，支持添加/删除/单条刷新/全部刷新；**设置 → 当前内容源** 可切换已导入的可用站点。
+配置入口：**设置 → 内容源订阅 → 添加订阅地址**，支持添加/删除/单条刷新/全部刷新；**设置 → 当前内容源** 可切换已导入的可用站点。也支持外部链接直接导入：`am start -n com.timetv/.ui.MainActivity -d <订阅地址>`（便于后续手机扫码回填）。
 
 ### 构建
 ```bash

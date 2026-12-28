@@ -8,6 +8,7 @@ import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
+import java.net.IDN
 import java.net.URL
 import java.net.URLEncoder
 import java.util.concurrent.Callable
@@ -40,25 +41,71 @@ object SourceRepository {
         }
     }
 
-    private fun httpGet(url: String): String {
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 15000
-            readTimeout = 20000
-            requestMethod = "GET"
-            instanceFollowRedirects = true
-            setRequestProperty("Accept", "*/*")
-            setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android) TimeTv/0.0.2")
+    /** 部分 TVBox 订阅按 UA 分流，使用生态通用的 okhttp UA 才会返回配置而非介绍页 */
+    private const val TVBOX_UA = "okhttp/3.12.1"
+
+    /**
+     * 将用户输入规范化为可解析 URL：
+     * 中文 / IDN 域名（如 www.嗷呜.cc）在部分电视 DNS 上无法解析，需转 punycode。
+     */
+    private fun normalizeUrl(raw: String): String {
+        var s = raw.trim()
+        if (!s.contains("://")) s = "http://$s"
+        val u = URL(s)
+        val host = u.host
+        val asciiHost = try {
+            if (host.all { it.code < 128 }) host
+            else IDN.toASCII(host, IDN.USE_STD3_ASCII_RULES)
+        } catch (_: Exception) {
+            host
         }
-        return try {
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val body = BufferedReader(InputStreamReader(stream ?: conn.inputStream, Charsets.UTF_8)).use { it.readText() }
-            if (code !in 200..299) throw IllegalStateException("HTTP_$code")
-            body
-        } finally {
-            conn.disconnect()
-        }
+        val portPart = if (u.port != -1) ":${u.port}" else ""
+        val pathPart = u.path.ifBlank { "/" }
+        val queryPart = u.query?.let { "?$it" }.orEmpty()
+        return "${u.protocol}://$asciiHost$portPart$pathPart$queryPart"
     }
+
+    /**
+     * Android 的 HttpURLConnection 不会自动跟随 http -> https 跨协议重定向，
+     * 而嗷呜系订阅正是 302 跳到 https 的加密 PNG，因此这里手动跟随重定向。
+     */
+    private fun httpRequest(url: String, method: String, payload: String? = null): String {
+        var current = normalizeUrl(url)
+        for (hop in 0..4) {
+            val conn = (URL(current).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 15000
+                readTimeout = 25000
+                requestMethod = method
+                instanceFollowRedirects = false
+                setRequestProperty("Accept", "*/*")
+                setRequestProperty("User-Agent", TVBOX_UA)
+                if (payload != null) {
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                }
+            }
+            try {
+                if (payload != null) conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+                val code = conn.responseCode
+                val location = conn.getHeaderField("Location")
+                if (code in 300..399 && !location.isNullOrBlank()) {
+                    current = URL(URL(current), location).toString()
+                    continue
+                }
+                val stream = if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+                val body = BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { it.readText() }
+                if (code !in 200..299) throw IllegalStateException("HTTP_$code")
+                return body
+            } finally {
+                conn.disconnect()
+            }
+        }
+        throw IllegalStateException("重定向次数过多")
+    }
+
+    private fun httpGet(url: String): String = httpRequest(url, "GET")
+
+    private fun httpPostJson(url: String, payload: String): String = httpRequest(url, "POST", payload)
 
     private fun apiUrl(api: String, params: Map<String, String>): String {
         val sep = if (api.contains("?")) "&" else "?"
@@ -91,7 +138,50 @@ object SourceRepository {
     // ---------- 订阅配置 ----------
 
     fun fetchSubscription(url: String, onSuccess: (List<SourceSite>) -> Unit, onError: (Exception) -> Unit) {
-        async({ parseSubscription(url, httpGet(url)) }, onSuccess, onError)
+        async({
+            val normalized = normalizeUrl(url)
+            val body = try {
+                httpGet(normalized)
+            } catch (e: Exception) {
+                null
+            }
+            if (body != null) {
+                try {
+                    return@async parseSubscription(url, body)
+                } catch (_: Exception) {
+                    // 不是明文配置：继续尝试加密订阅解密
+                }
+            }
+            // 部分订阅（嗷呜系）把配置藏在 PNG 中，需调用订阅站点自身的解密接口还原 JSON
+            try {
+                decodeEncryptedSubscription(url, normalized)
+            } catch (decodeError: Exception) {
+                throw IllegalStateException(
+                    "订阅无法解析或连接失败；加密配置解密失败：${decodeError.message}",
+                    decodeError
+                )
+            }
+        }, onSuccess, onError)
+    }
+
+    /** 调用订阅同源的 /api/decode.php 还原图载加密配置 */
+    private fun decodeEncryptedSubscription(rawUrl: String, normalized: String): List<SourceSite> {
+        val u = URL(normalized)
+        val portPart = if (u.port != -1) ":${u.port}" else ""
+        val endpoint = "${u.protocol}://${u.host}$portPart/api/decode.php"
+        val request = JSONObject().put("url", normalized).toString()
+        val response = httpPostJson(endpoint, request)
+        val root = try {
+            JSONObject(response)
+        } catch (e: Exception) {
+            throw IllegalStateException("解密接口未返回 JSON", e)
+        }
+        if (!root.optBoolean("ok", false)) {
+            throw IllegalStateException(root.optString("message", "接口拒绝解密"))
+        }
+        val data = root.opt("data") ?: throw IllegalStateException("解密结果为空")
+        val plain = if (data is String) data else data.toString()
+        return parseSubscription(rawUrl, plain)
     }
 
     private fun parseSubscription(url: String, body: String): List<SourceSite> {

@@ -6,6 +6,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -64,6 +65,23 @@ class AppRouter(
         Toast.makeText(activity, message, Toast.LENGTH_SHORT).show()
     }
 
+    /** 支持外部链接 / 扫码结果直接导入订阅：am start -n com.timetv/.ui.MainActivity -d <订阅地址> */
+    fun importSubscriptionUri(uri: String?) {
+        if (uri.isNullOrBlank() || !uri.startsWith("http", true)) return
+        goMain(Screen.Settings)
+        SourceRepository.fetchSubscription(uri,
+            onSuccess = { sites ->
+                SourceStore.addSubscription(uri)
+                SourceStore.replaceSites(uri, sites)
+                notifySourcesChanged()
+                val usable = sites.count { it.supported }
+                toast(if (usable > 0) "已导入 $usable 个可加载站点 / 共 ${sites.size} 个"
+                else "已导入 ${sites.size} 个站点，均为脚本类源（需脚本运行时）")
+            },
+            onError = { e -> toast("订阅导入失败：${e.message}") }
+        )
+    }
+
     /** 当源返回播放地址失败时，回落到用户配置的播放源模板 */
     fun openPlayer(item: MediaItem, episodeTitle: String, url: String) {
         val finalUrl = url.ifBlank { buildTemplateUrl(item) }
@@ -98,6 +116,10 @@ class MainActivity : ComponentActivity() {
                     AppRouter(this, stack, { sourcesVersion++ }, { keysVersion++ })
                 }
                 var lastBackAt by remember { mutableLongStateOf(0L) }
+
+                LaunchedEffect(Unit) {
+                    router.importSubscriptionUri(intent?.data?.toString())
+                }
 
                 BackHandler {
                     if (stack.size > 1) {
@@ -134,7 +156,7 @@ class MainActivity : ComponentActivity() {
                     )
                     Screen.Search -> SearchScreen(router = router)
                     Screen.Watchlist -> WatchlistScreen(router = router)
-                    Screen.Settings -> SettingsScreen(router = router)
+                    Screen.Settings -> SettingsScreen(router = router, sourcesVersion = sourcesVersion)
                     is Screen.Detail -> DetailScreen(router = router, item = screen.item)
                     is Screen.Player -> PlayerScreen(router = router, state = screen)
                 }
