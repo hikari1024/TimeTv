@@ -1,279 +1,144 @@
 package com.timetv.ui
-import android.view.ViewGroup.LayoutParams.MATCH_PARENT
-import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 
-import android.content.Intent
-import android.graphics.Color
 import android.os.Bundle
-import android.view.Gravity
-import android.view.KeyEvent
-import android.view.View
-import android.widget.Button
-import android.widget.FrameLayout
-import android.widget.LinearLayout
-import android.widget.ProgressBar
-import android.widget.ScrollView
-import android.widget.TextView
-import androidx.recyclerview.widget.RecyclerView
-import com.timetv.R
-import com.timetv.data.HomeData
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import com.timetv.data.MediaItem
-import com.timetv.data.MediaRow
 import com.timetv.data.SettingsStore
 import com.timetv.data.SourceRepository
 import com.timetv.data.SourceStore
-import com.timetv.ui.widgets.HeroCarouselView
-import com.timetv.ui.widgets.MediaRowView
-import com.timetv.ui.widgets.TopNavBar
-import com.timetv.ui.asFocusCard
-import com.timetv.ui.dp
-import com.timetv.ui.enableTvScrollContainer
+import com.timetv.ui.screens.DetailScreen
+import com.timetv.ui.screens.HomeScreen
+import com.timetv.ui.screens.PlayerScreen
+import com.timetv.ui.screens.SearchScreen
+import com.timetv.ui.screens.SettingsScreen
+import com.timetv.ui.screens.WatchlistScreen
 
-class MainActivity : BaseTvActivity() {
+/** 应用内路由栈：单 Activity 让焦点恢复、返回键与弹窗行为完全统一 */
+sealed interface Screen {
+    data object Home : Screen
+    data object Movies : Screen
+    data object Tv : Screen
+    data object Search : Screen
+    data object Watchlist : Screen
+    data object Settings : Screen
+    data class Detail(val item: MediaItem) : Screen
+    data class Player(val item: MediaItem, val title: String, val playUrl: String) : Screen
+}
 
-    private lateinit var nav: TopNavBar
-    private lateinit var scrollView: ScrollView
-    private lateinit var content: LinearLayout
-    private lateinit var hero: HeroCarouselView
-    private lateinit var rowsBox: LinearLayout
-    private lateinit var loading: ProgressBar
-    private lateinit var errorBox: LinearLayout
-    private lateinit var errorMessage: TextView
-    private lateinit var retryButton: Button
-    private lateinit var root: FrameLayout
-    private var currentTab = 0
-    private var restoreRow = 0
-    private var restoreCol = 0
-    /** 记录上次加载时的 Key 与站点，用于从设置页返回后自动刷新 */
-    private var keySnapshot = ""
-    private var siteSnapshot = ""
+class AppRouter(
+    private val activity: ComponentActivity,
+    val stack: MutableList<Screen>,
+    private val onSourcesChanged: () -> Unit,
+    private val onKeyChanged: () -> Unit
+) {
+    val current: Screen get() = stack.last()
 
+    fun push(screen: Screen) {
+        stack.add(screen)
+    }
+
+    fun pop() {
+        if (stack.size > 1) stack.removeAt(stack.lastIndex)
+    }
+
+    fun goMain(screen: Screen) {
+        stack.clear()
+        stack.add(screen)
+    }
+
+    fun notifySourcesChanged() = onSourcesChanged()
+
+    fun notifyKeyChanged() = onKeyChanged()
+
+    fun toast(message: String) {
+        Toast.makeText(activity, message, Toast.LENGTH_SHORT).show()
+    }
+
+    /** 当源返回播放地址失败时，回落到用户配置的播放源模板 */
+    fun openPlayer(item: MediaItem, episodeTitle: String, url: String) {
+        val finalUrl = url.ifBlank { buildTemplateUrl(item) }
+        if (finalUrl.isBlank()) {
+            toast("该内容没有可用播放地址，请检查内容源或设置播放源模板")
+            return
+        }
+        push(Screen.Player(item, episodeTitle.ifBlank { item.title }, finalUrl))
+    }
+
+    private fun buildTemplateUrl(item: MediaItem): String {
+        val template = SettingsStore.playbackTemplate()
+        if (template.isBlank()) return ""
+        return template
+            .replace("{id}", item.vodId.ifBlank { item.id.toString() })
+            .replace("{type}", item.mediaType)
+            .replace("{season}", "1")
+            .replace("{episode}", "1")
+            .replace("{title}", item.title)
+    }
+}
+
+class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        currentTab = SettingsStore.homeTab()
-        restoreRow = SettingsStore.focusRow()
-        restoreCol = SettingsStore.focusCol()
-        keySnapshot = SettingsStore.apiKey()
-        siteSnapshot = SourceStore.activeSiteKey()
+        setContent {
+            TimeTvTheme {
+                val stack = remember { mutableStateListOf<Screen>(Screen.Home) }
+                var sourcesVersion by remember { mutableIntStateOf(0) }
+                var keysVersion by remember { mutableIntStateOf(0) }
+                val router = remember(this) {
+                    AppRouter(this, stack, { sourcesVersion++ }, { keysVersion++ })
+                }
+                var lastBackAt by remember { mutableLongStateOf(0L) }
 
-        root = FrameLayout(this).apply { setBackgroundColor(getColor(R.color.tv_bg)) }
-        setContentView(root)
+                BackHandler {
+                    if (stack.size > 1) {
+                        router.pop()
+                    } else if (System.currentTimeMillis() - lastBackAt < 2000L) {
+                        finish()
+                    } else {
+                        lastBackAt = System.currentTimeMillis()
+                        router.toast("再按一次返回键退出 TimeTv")
+                    }
+                }
 
-        nav = TopNavBar(this).apply {
-            setSelected(currentTab)
-            onTabClick = { index -> handleTab(index) }
-        }
-        root.addView(nav, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, dp(64f)).apply {
-            gravity = Gravity.TOP
-        })
-
-        scrollView = ScrollView(this).apply { enableTvScrollContainer() }
-        root.addView(scrollView, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
-        ).apply { topMargin = dp(64f) })
-
-        content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        scrollView.addView(content, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ))
-
-        hero = HeroCarouselView(this).apply {
-            onPlay = { item -> openPlayer(item) }
-            onWatchlist = { item ->
-                val added = SettingsStore.toggleWatchlist(item)
-                toast(if (added) "已加入我的片单" else "已从片单移除")
-                updateHeroWatchlistButton(item)
+                when (val screen = router.current) {
+                    Screen.Home, Screen.Movies, Screen.Tv -> HomeScreen(
+                        router = router,
+                        sourcesVersion = sourcesVersion,
+                        keysVersion = keysVersion,
+                        tab = when (screen) {
+                            Screen.Movies -> 1
+                            Screen.Tv -> 2
+                            else -> 0
+                        },
+                        onTabChange = { idx ->
+                            val target = when (idx) {
+                                1 -> Screen.Movies
+                                2 -> Screen.Tv
+                                3 -> Screen.Search
+                                4 -> Screen.Watchlist
+                                5 -> Screen.Settings
+                                else -> Screen.Home
+                            }
+                            router.goMain(target)
+                        }
+                    )
+                    Screen.Search -> SearchScreen(router = router)
+                    Screen.Watchlist -> WatchlistScreen(router = router)
+                    Screen.Settings -> SettingsScreen(router = router)
+                    is Screen.Detail -> DetailScreen(router = router, item = screen.item)
+                    is Screen.Player -> PlayerScreen(router = router, state = screen)
+                }
             }
         }
-        content.addView(hero, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, dp(500f)
-        ))
-
-        rowsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        content.addView(rowsBox, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ))
-
-        val hint = TextView(this).apply {
-            text = getString(R.string.hint_dpad)
-            textSize = 13f
-            setTextColor(getColor(R.color.tv_text_muted))
-            gravity = Gravity.CENTER
-            setPadding(0, dp(16f), 0, dp(40f))
-        }
-        content.addView(hint, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ))
-
-        loading = ProgressBar(this).apply { visibility = View.GONE }
-        root.addView(loading, FrameLayout.LayoutParams(dp(44f), dp(44f)).apply { gravity = Gravity.CENTER })
-
-        errorBox = buildErrorBox()
-        root.addView(errorBox, FrameLayout.LayoutParams(dp(560f), dp(240f)).apply { gravity = Gravity.CENTER })
-
-        loadTab(currentTab)
-        // 启动时不弹出任何设置弹窗：内容源与 TMDB Key 都由用户在设置中主动配置
-    }
-
-    private fun buildErrorBox(): LinearLayout = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        gravity = Gravity.CENTER
-        setPadding(dp(28f), dp(24f), dp(28f), dp(24f))
-        setBackgroundColor(getColor(R.color.tv_surface))
-        visibility = View.GONE
-        elevation = dp(12f).toFloat()
-
-        errorMessage = TextView(context).apply {
-            textSize = 16f
-            setTextColor(getColor(R.color.tv_text_primary))
-            gravity = Gravity.CENTER
-        }
-        addView(errorMessage, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { bottomMargin = dp(24f) })
-
-        val buttons = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-        addView(buttons, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ))
-
-        retryButton = Button(context).apply {
-            text = "重试"
-            isFocusable = true
-            asFocusCard(1.06f)
-            setOnClickListener { loadTab(currentTab) }
-        }
-        val settings = Button(context).apply {
-            text = "去设置"
-            asFocusCard(1.06f)
-            setOnClickListener { startActivity(Intent(context, SettingsActivity::class.java)) }
-        }
-        buttons.addView(retryButton, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { rightMargin = dp(12f) })
-        buttons.addView(settings)
-    }
-
-    private fun handleTab(index: Int) {
-        nav.setSelected(index)
-        if (index == 3) {
-            startActivity(Intent(this, SearchActivity::class.java))
-            nav.setSelected(currentTab)
-            return
-        }
-        if (index == 4) {
-            startActivity(Intent(this, WatchlistActivity::class.java))
-            nav.setSelected(currentTab)
-            return
-        }
-        if (index == 5) {
-            startActivity(Intent(this, SettingsActivity::class.java))
-            nav.setSelected(currentTab)
-            return
-        }
-        currentTab = index
-        restoreRow = 0
-        restoreCol = 0
-        loadTab(index)
-    }
-
-    private fun loadTab(tab: Int) {
-        errorBox.visibility = View.GONE
-        loading.visibility = View.VISIBLE
-        rowsBox.removeAllViews()
-        val site = SourceStore.activeSite()
-        if (site == null) {
-            loading.visibility = View.GONE
-            showError(getString(R.string.source_first_run_hint))
-            return
-        }
-        val onError = { e: Exception ->
-            loading.visibility = View.GONE
-            showError(friendlyError(e))
-        }
-        val onData = { data: com.timetv.data.HomeData ->
-            loading.visibility = View.GONE
-            render(data.hero, data.rows)
-        }
-        when (tab) {
-            0 -> SourceRepository.loadHome(site, onData, onError)
-            else -> SourceRepository.loadCategoryRows(site, tab, onData, onError)
-        }
-    }
-
-    private fun showError(message: String) {
-        errorMessage.text = message
-        errorBox.visibility = View.VISIBLE
-        retryButton.requestFocus()
-    }
-
-    private fun render(heroItems: List<MediaItem>, rows: List<MediaRow>) {
-        hero.submit(heroItems, 0)
-        hero.onCurrentChange = { index ->
-            heroItems.getOrNull(index)?.let { updateHeroWatchlistButton(it) }
-        }
-        heroItems.firstOrNull()?.let { updateHeroWatchlistButton(it) }
-
-        rowsBox.removeAllViews()
-        rows.forEach { row ->
-            val view = MediaRowView(this).apply {
-                bind(row) { item -> openDetail(item) }
-            }
-            rowsBox.addView(view, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            ))
-        }
-        scrollView.post {
-            if (restoreRow == 0 && restoreCol == 0) {
-                hero.requestFocus()
-            } else {
-                val rowView = rowsBox.getChildAt(restoreRow - 1) as? MediaRowView
-                val rv = rowView?.findViewById<RecyclerView>(R.id.media_row_recycler)
-                rv?.post {
-                    (rv.findViewHolderForAdapterPosition(restoreCol)?.itemView
-                        ?: rv.findViewHolderForAdapterPosition(0)?.itemView)?.requestFocus()
-                } ?: hero.requestFocus()
-            }
-        }
-    }
-
-    private fun updateHeroWatchlistButton(item: MediaItem) {
-        val label = if (SettingsStore.isInWatchlist(item.mediaType, item.id)) "✓  已加入片单" else "＋  我的片单"
-        hero.setWatchlistLabel(label)
-    }
-
-    override fun onPause() {
-        super.onPause()
-        val focused = currentFocus ?: return
-        var rowIndex = 0
-        var colIndex = 0
-        var v: View? = focused
-        while (v != null && v !== content) {
-            val parent = v.parent as? View
-            if (parent === rowsBox) {
-                rowIndex = rowsBox.indexOfChild(v) + 1
-                val rv = v.findViewById<RecyclerView>(R.id.media_row_recycler)
-                colIndex = rv?.getChildAdapterPosition(focused)?.coerceAtLeast(0) ?: 0
-                break
-            }
-            v = parent
-        }
-        SettingsStore.saveHomeState(currentTab, rowIndex, colIndex)
-    }
-
-    override fun onResume() {
-        super.onResume()
-        // 从设置页返回后若 Key 或当前站点发生变化，自动重新拉取内容
-        val key = SettingsStore.apiKey()
-        val site = SourceStore.activeSiteKey()
-        if (key != keySnapshot || site != siteSnapshot) {
-            keySnapshot = key
-            siteSnapshot = site
-            loadTab(currentTab)
-        }
-        if (::hero.isInitialized) hero.currentItem()?.let { updateHeroWatchlistButton(it) }
-    }
-
-    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
-        if (keyCode == KeyEvent.KEYCODE_BACK) return doubleBackToExit(keyCode, event)
-        return super.onKeyDown(keyCode, event)
     }
 }

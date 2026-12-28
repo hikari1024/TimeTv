@@ -1,0 +1,866 @@
+@file:OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+
+package com.timetv.ui
+
+import android.content.Context
+import android.view.inputmethod.InputMethodManager
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusRestorer
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.tv.material3.Button
+import androidx.tv.material3.ButtonDefaults
+import androidx.tv.material3.Card
+import androidx.tv.material3.CardDefaults
+import androidx.tv.material3.MaterialTheme
+import androidx.tv.material3.Surface
+import androidx.tv.material3.Tab
+import androidx.tv.material3.TabRow
+import androidx.tv.material3.Text
+import coil.compose.AsyncImage
+import com.timetv.R
+import com.timetv.data.MediaItem
+import com.timetv.data.MediaRow
+import com.timetv.data.SettingsStore
+import com.timetv.data.TmdbRepository
+
+// ---------------------------------------------------------------------------
+// 通用 TV 交互原语：所有可交互元素一律使用 tv-material3 组件 + TvFocus 统一焦点态
+// ---------------------------------------------------------------------------
+
+@Composable
+fun TvButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    focused: Boolean = false,
+    primary: Boolean = false,
+    fontSize: Int = 17,
+    horizontalPadding: Dp = 26.dp
+) {
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(focused) {
+        if (focused) runCatching { focusRequester.requestFocus() }
+    }
+    Button(
+        onClick = onClick,
+        modifier = modifier
+            .then(if (focused) Modifier.focusRequester(focusRequester) else Modifier),
+        enabled = enabled,
+        shape = ButtonDefaults.shape(shape = TvFocus.SmallShape),
+        colors = if (primary) {
+            ButtonDefaults.colors(
+                containerColor = TvColors.Accent,
+                contentColor = Color.White,
+                focusedContainerColor = TvColors.AccentSoft,
+                focusedContentColor = Color.White,
+                pressedContainerColor = TvColors.AccentSoft,
+                pressedContentColor = Color.White,
+                disabledContainerColor = TvColors.Surface,
+                disabledContentColor = TvColors.TextMuted
+            )
+        } else TvFocus.buttonColors(),
+        scale = TvFocus.buttonScale(),
+        border = TvFocus.buttonBorder(),
+        glow = TvFocus.buttonGlow(),
+        contentPadding = PaddingValues(horizontal = horizontalPadding, vertical = 13.dp)
+    ) {
+        Text(
+            text = text,
+            fontSize = fontSize.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+fun TvCard(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    shape: RoundedCornerShape = TvFocus.Shape,
+    border: androidx.tv.material3.CardBorder = TvFocus.cardBorder(),
+    scale: androidx.tv.material3.CardScale = TvFocus.cardScale(),
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Card(
+        onClick = onClick,
+        modifier = modifier,
+        shape = CardDefaults.shape(shape = shape),
+        colors = TvFocus.cardColors(),
+        scale = scale,
+        border = border,
+        glow = TvFocus.cardGlow()
+    ) {
+        content()
+    }
+}
+
+/** 顶部主导航：TV TabRow 自带焦点移动与选中态，进入导航时直达当前 tab */
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+fun TvTopNav(
+    tabs: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val requesters = remember(tabs.size) { List(tabs.size) { FocusRequester() } }
+    Row(
+        modifier = modifier.fillMaxWidth().height(TvSafe.NavHeight),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        TabRow(
+            selectedTabIndex = selectedIndex,
+            modifier = Modifier
+                .weight(1f)
+                .focusGroup()
+                .focusProperties {
+                    enter = {
+                        val target = requesters.getOrNull(selectedIndex)
+                        target?.requestFocus()
+                        target ?: FocusRequester.Default
+                    }
+                },
+            containerColor = Color.Transparent,
+            separator = {}
+        ) {
+            tabs.forEachIndexed { index, label ->
+                Tab(
+                    selected = index == selectedIndex,
+                    // 焦点移动只高亮，按 OK 才切换页面：避免浏览导航时误跳转
+                    onFocus = {},
+                    onClick = { onSelect(index) },
+                    modifier = Modifier
+                        .padding(horizontal = 10.dp)
+                        .focusRequester(requesters[index])
+                ) {
+                    Text(
+                        text = label,
+                        fontSize = 20.sp,
+                        fontWeight = if (index == selectedIndex) FontWeight.Bold else FontWeight.Medium,
+                        color = if (index == selectedIndex) TvColors.TextPrimary else TvColors.TextSecondary,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
+                    )
+                }
+            }
+        }
+        Text(
+            text = "方向键移动 · OK 确认 · 返回键退出",
+            fontSize = 12.sp,
+            color = TvColors.TextMuted,
+            modifier = Modifier.padding(start = 16.dp)
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 海报卡片 / 横向行 / Hero 轮播
+// ---------------------------------------------------------------------------
+
+@Composable
+fun TvPosterCard(
+    item: MediaItem,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    width: Dp = 178.dp,
+    showRank: Int? = null,
+    cardHeight: Dp = 254.dp
+) {
+    val poster = TmdbRepository.posterUrl(item.posterPath)
+    TvCard(
+        onClick = onClick,
+        modifier = modifier.width(width)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(cardHeight)
+                .clip(TvFocus.Shape)
+                .background(TvColors.Surface2)
+        ) {
+            if (poster != null) {
+                AsyncImage(
+                    model = poster,
+                    contentDescription = item.title,
+                    placeholder = painterResource(R.drawable.placeholder_poster),
+                    error = painterResource(R.drawable.placeholder_poster),
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Image(
+                    painter = painterResource(R.drawable.placeholder_poster),
+                    contentDescription = item.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            // 底部信息渐变，保证文字在任意海报上都可读
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.BottomCenter)
+                    .height(96.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Transparent, Color(0xDD0B0D12))
+                        )
+                    )
+            )
+            if (showRank != null) {
+                Text(
+                    text = showRank.toString(),
+                    fontSize = 28.sp,
+                    fontWeight = FontWeight.Black,
+                    color = TvColors.AccentSoft,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(start = 12.dp, top = 6.dp)
+                )
+            }
+            if (item.remarks.isNotBlank()) {
+                Text(
+                    text = item.remarks,
+                    fontSize = 11.sp,
+                    color = TvColors.Gold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(8.dp)
+                        .background(Color(0xAA0B0D12), TvFocus.SmallShape)
+                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                )
+            }
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+            ) {
+                Text(
+                    text = item.title,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = TvColors.TextPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val meta = buildList {
+                    if (item.year.isNotBlank()) add(item.year)
+                    if (item.voteAverage > 0) add("★ ${item.rating}")
+                }.joinToString(" · ")
+                if (meta.isNotBlank()) {
+                    Text(
+                        text = meta,
+                        fontSize = 12.sp,
+                        color = TvColors.TextSecondary,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 横向内容行：focusRestorer 保证从详情返回时回到该行上次聚焦的卡片。
+ * 首项可绑定 focusRequester，用于页面进入时自动给首项焦点。
+ */
+@Composable
+fun TvMediaRow(
+    row: MediaRow,
+    onItemClick: (MediaItem) -> Unit,
+    modifier: Modifier = Modifier,
+    firstItemFocus: FocusRequester? = null,
+    cardWidth: Dp = 178.dp,
+    cardHeight: Dp = 254.dp
+) {
+    Column(modifier = modifier.fillMaxWidth()) {
+        Text(
+            text = row.title,
+            fontSize = 21.sp,
+            fontWeight = FontWeight.Bold,
+            color = TvColors.TextPrimary,
+            modifier = Modifier.padding(start = TvSafe.Horizontal, bottom = 12.dp)
+        )
+        LazyRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .focusRestorer(),
+            contentPadding = PaddingValues(
+                start = TvSafe.Horizontal,
+                end = TvSafe.Horizontal,
+                top = 10.dp,
+                bottom = 18.dp
+            ),
+            horizontalArrangement = Arrangement.spacedBy(TvSafe.CardGap)
+        ) {
+            itemsIndexed(row.items) { index, item ->
+                TvPosterCard(
+                    item = item,
+                    onClick = { onItemClick(item) },
+                    showRank = if (row.ranked) index + 1 else null,
+                    width = cardWidth,
+                    cardHeight = cardHeight,
+                    modifier = if (index == 0 && firstItemFocus != null) {
+                        Modifier.focusRequester(firstItemFocus)
+                    } else Modifier
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Hero 轮播：TV 习惯是左右键切换轮播、OK 进入详情、下键离开轮播进入内容行。
+ * 焦点始终停留在 Hero 卡片上，并配有点位指示器。
+ */
+@Composable
+fun TvHeroCarousel(
+    items: List<MediaItem>,
+    onSelect: (MediaItem) -> Unit,
+    modifier: Modifier = Modifier,
+    heroFocus: FocusRequester? = null
+) {
+    if (items.isEmpty()) return
+    var current by remember(items) { mutableStateOf(0) }
+    val item = items[current.coerceIn(0, items.lastIndex)]
+    val backdrop = TmdbRepository.backdropUrl(item.backdropPath ?: item.posterPath, high = true)
+
+    Column(modifier = modifier.fillMaxWidth()) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(360.dp)
+                .padding(horizontal = TvSafe.Horizontal)
+        ) {
+            TvCard(
+                onClick = { onSelect(item) },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(if (heroFocus != null) Modifier.focusRequester(heroFocus) else Modifier)
+                    .onKeyEvent { ev ->
+                        if (ev.type != KeyEventType.KeyDown || items.size <= 1) return@onKeyEvent false
+                        when (ev.key) {
+                            Key.DirectionRight -> {
+                                current = (current + 1) % items.size
+                                true
+                            }
+                            Key.DirectionLeft -> {
+                                current = (current - 1 + items.size) % items.size
+                                true
+                            }
+                            else -> false
+                        }
+                    },
+                shape = TvFocus.Shape,
+                scale = CardDefaults.scale(focusedScale = 1.02f)
+            ) {
+                Box(Modifier.fillMaxSize()) {
+                    if (backdrop != null) {
+                        AsyncImage(
+                            model = backdrop,
+                            contentDescription = item.title,
+                            placeholder = painterResource(R.drawable.placeholder_poster),
+                            error = painterResource(R.drawable.placeholder_poster),
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Image(
+                            painter = painterResource(R.drawable.placeholder_poster),
+                            contentDescription = item.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(
+                                        Color(0xEE0B0D12),
+                                        Color(0x880B0D12),
+                                        Color.Transparent
+                                    )
+                                )
+                            )
+                    )
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .fillMaxWidth(0.62f)
+                            .padding(horizontal = 28.dp, vertical = 26.dp)
+                    ) {
+                        Text(
+                            text = "TimeTv 精选",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = TvColors.AccentSoft,
+                            letterSpacing = 2.sp
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = item.title,
+                            fontSize = 34.sp,
+                            fontWeight = FontWeight.Black,
+                            color = TvColors.TextPrimary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        val meta = buildList {
+                            if (item.year.isNotBlank()) add(item.year)
+                            if (item.voteAverage > 0) add("★ ${item.rating}")
+                            if (item.remarks.isNotBlank()) add(item.remarks)
+                        }.joinToString("  ·  ")
+                        if (meta.isNotBlank()) {
+                            Text(text = meta, fontSize = 15.sp, color = TvColors.Gold)
+                        }
+                        if (item.overview.isNotBlank()) {
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = item.overview,
+                                fontSize = 14.sp,
+                                color = TvColors.TextSecondary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(Modifier.height(14.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                Modifier
+                                    .clip(TvFocus.SmallShape)
+                                    .background(TvColors.Accent)
+                                    .padding(horizontal = 16.dp, vertical = 7.dp)
+                            ) {
+                                Text("▶  OK 查看详情", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                            }
+                            Spacer(Modifier.width(14.dp))
+                            Text(
+                                text = "← → 切换精选",
+                                fontSize = 13.sp,
+                                color = TvColors.TextSecondary
+                            )
+                        }
+                    }
+                    if (items.size > 1) {
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(24.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items.indices.forEach { idx ->
+                                Box(
+                                    Modifier
+                                        .size(if (idx == current) 24.dp else 8.dp, 8.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (idx == current) TvColors.AccentSoft
+                                            else TvColors.TextMuted.copy(alpha = 0.5f)
+                                        )
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// TV 弹窗：Compose Dialog 独立窗口天然锁定焦点，返回键关闭并恢复原焦点
+// ---------------------------------------------------------------------------
+
+@Composable
+fun TvDialogShell(
+    onDismiss: () -> Unit,
+    width: Dp = 680.dp,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0x99000000))
+                .padding(40.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Surface(
+                modifier = Modifier.width(width),
+                shape = TvFocus.Shape,
+                colors = androidx.tv.material3.SurfaceDefaults.colors(
+                    containerColor = TvColors.Surface,
+                    contentColor = TvColors.TextPrimary
+                ),
+                border = TvFocus.cardFocusBorder(),
+                glow = TvFocus.focusedGlow()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(28.dp),
+                    verticalArrangement = Arrangement.spacedBy(18.dp),
+                    content = content
+                )
+            }
+        }
+    }
+}
+
+/** 唤起 TV 系统输入法；TV 必须有 Leanback IME 或第三方输入法 */
+private fun showTvIme(context: Context, view: android.view.View) {
+    val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager ?: return
+    runCatching { imm.showSoftInput(view, InputMethodManager.SHOW_IMPLICIT) }
+}
+
+private fun hideTvIme(context: Context, view: android.view.View) {
+    val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager ?: return
+    runCatching { imm.hideSoftInputFromWindow(view.windowToken, 0) }
+}
+
+/**
+ * 单输入框弹窗：聚焦输入框后按 OK 唤起系统输入法；无屏内键盘。
+ * 输入框与「保存 / 取消」按钮之间可用遥控器上下键切换，焦点全程可见。
+ */
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+fun TvInputDialog(
+    title: String,
+    description: String = "",
+    initialValue: String = "",
+    hint: String = "",
+    confirmLabel: String = "保存",
+    cancelLabel: String = "取消",
+    password: Boolean = false,
+    statusText: String = "",
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var value by remember { mutableStateOf(initialValue) }
+    var focused by remember { mutableStateOf(false) }
+    val inputFocus = remember { FocusRequester() }
+    val confirmFocus = remember { FocusRequester() }
+    val cancelFocus = remember { FocusRequester() }
+    val context = LocalContext.current
+    val view = LocalView.current
+
+    TvDialogShell(onDismiss = {
+        hideTvIme(context, view)
+        onDismiss()
+    }) {
+        Text(title, fontSize = 23.sp, fontWeight = FontWeight.Bold, color = TvColors.TextPrimary)
+        if (description.isNotBlank()) {
+            Text(description, fontSize = 15.sp, color = TvColors.TextSecondary)
+        }
+        BasicTextField(
+            value = value,
+            onValueChange = { value = it },
+            singleLine = true,
+            textStyle = TextStyle(
+                fontSize = 18.sp,
+                color = TvColors.TextPrimary
+            ),
+            visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(56.dp)
+                .focusRequester(inputFocus)
+                .onFocusChanged { state ->
+                    focused = state.isFocused
+                    if (state.isFocused) showTvIme(context, view)
+                }
+                .onKeyEvent { ev ->
+                    if (ev.type != KeyEventType.KeyDown) return@onKeyEvent false
+                    when (ev.key) {
+                        Key.Enter, Key.DirectionCenter -> {
+                            showTvIme(context, view)
+                            true
+                        }
+                        Key.DirectionDown -> {
+                            hideTvIme(context, view)
+                            confirmFocus.requestFocus()
+                            true
+                        }
+                        else -> false
+                    }
+                }
+                .background(if (focused) TvColors.Surface2 else TvColors.Bg, TvFocus.SmallShape)
+                .border(
+                    if (focused) TvFocus.FocusBorderWidth else TvFocus.IdleBorderWidth,
+                    if (focused) TvColors.Focus else TvColors.Divider,
+                    TvFocus.SmallShape
+                )
+                .padding(horizontal = 18.dp, vertical = 15.dp),
+            decorationBox = { inner ->
+                Box(Modifier.fillMaxWidth()) {
+                    if (value.isEmpty()) {
+                        Text(
+                            hint,
+                            fontSize = 17.sp,
+                            color = TvColors.TextMuted,
+                            modifier = Modifier.align(Alignment.CenterStart)
+                        )
+                    }
+                    inner()
+                }
+            }
+        )
+        if (statusText.isNotBlank()) {
+            Text(statusText, fontSize = 14.sp, color = TvColors.TextSecondary)
+        }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            TvButton(
+                text = confirmLabel,
+                onClick = {
+                    hideTvIme(context, view)
+                    onConfirm(value)
+                },
+                modifier = Modifier.focusRequester(confirmFocus),
+                primary = true
+            )
+            TvButton(
+                text = cancelLabel,
+                onClick = {
+                    hideTvIme(context, view)
+                    onDismiss()
+                },
+                modifier = Modifier.focusRequester(cancelFocus)
+            )
+            Text(
+                text = "OK 唤起输入法 · ↓ 移动到按钮 · 返回键关闭",
+                fontSize = 12.sp,
+                color = TvColors.TextMuted,
+                modifier = Modifier.align(Alignment.CenterVertically)
+            )
+        }
+        LaunchedEffect(Unit) { runCatching { inputFocus.requestFocus() } }
+    }
+}
+
+/** 单选项弹窗：上下键在选项间移动，OK 确认 */
+@Composable
+fun TvChoiceDialog(
+    title: String,
+    options: List<Pair<String, String>>,
+    selectedValue: String,
+    onSelect: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val listFocus = remember { FocusRequester() }
+    TvDialogShell(onDismiss = onDismiss, width = 600.dp) {
+        Text(title, fontSize = 23.sp, fontWeight = FontWeight.Bold, color = TvColors.TextPrimary)
+        LazyColumn(
+            modifier = Modifier
+                .focusRestorer { listFocus }
+                .heightIn(max = 360.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            itemsIndexed(options) { index, (label, value) ->
+                val chosen = value == selectedValue
+                TvButton(
+                    text = if (chosen) "✓  $label" else label,
+                    onClick = { onSelect(value) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(if (index == 0) Modifier.focusRequester(listFocus) else Modifier),
+                    primary = chosen
+                )
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            TvButton(text = "返回", onClick = onDismiss)
+            Text(
+                "↑ ↓ 选择 · OK 确认",
+                fontSize = 12.sp,
+                color = TvColors.TextMuted,
+                modifier = Modifier.align(Alignment.CenterVertically)
+            )
+        }
+        LaunchedEffect(Unit) { runCatching { listFocus.requestFocus() } }
+    }
+}
+
+@Composable
+fun TvMessageDialog(
+    title: String,
+    message: String,
+    confirmLabel: String = "确定",
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit = onConfirm
+) {
+    val confirmFocus = remember { FocusRequester() }
+    TvDialogShell(onDismiss = onDismiss, width = 580.dp) {
+        Text(title, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = TvColors.TextPrimary)
+        Text(message, fontSize = 16.sp, color = TvColors.TextSecondary)
+        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            TvButton(
+                text = confirmLabel,
+                onClick = onConfirm,
+                modifier = Modifier.focusRequester(confirmFocus),
+                primary = true
+            )
+        }
+        LaunchedEffect(Unit) { runCatching { confirmFocus.requestFocus() } }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 状态视图
+// ---------------------------------------------------------------------------
+
+@Composable
+fun TvLoading(text: String = "正在加载…") {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(text, fontSize = 20.sp, color = TvColors.TextSecondary)
+        }
+    }
+}
+
+@Composable
+fun TvStateBox(
+    title: String,
+    description: String,
+    actionLabel: String? = null,
+    onAction: () -> Unit = {},
+    actionFocus: FocusRequester? = null
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = TvSafe.Horizontal),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Text(title, fontSize = 26.sp, fontWeight = FontWeight.Bold, color = TvColors.TextPrimary)
+            Text(
+                description,
+                fontSize = 16.sp,
+                color = TvColors.TextSecondary,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.width(680.dp)
+            )
+            if (actionLabel != null) {
+                Spacer(Modifier.height(8.dp))
+                TvButton(
+                    text = actionLabel,
+                    onClick = onAction,
+                    primary = true,
+                    modifier = if (actionFocus != null) Modifier.focusRequester(actionFocus) else Modifier
+                )
+                LaunchedEffect(actionFocus) {
+                    actionFocus?.let { runCatching { it.requestFocus() } }
+                }
+            }
+        }
+    }
+}
+
+/** 焦点提示条：常驻于页面底部或弹窗中，帮助用户理解遥控器操作 */
+@Composable
+fun TvFocusLegend(vararg items: String) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(20.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.padding(horizontal = TvSafe.Horizontal, vertical = 8.dp)
+    ) {
+        items.forEach {
+            Text("● $it", fontSize = 12.sp, color = TvColors.TextMuted)
+        }
+    }
+}
+
+/** 通用图标占位（避免引入 material-icons 扩展包） */
+@Composable
+fun TvDot(color: Color = TvColors.Accent) {
+    Box(
+        Modifier
+            .size(8.dp)
+            .clip(CircleShape)
+            .background(color)
+    )
+}
