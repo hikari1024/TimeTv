@@ -76,6 +76,13 @@ fun HomeScreen(
     val homeScroll = rememberScrollState()
     // 首屏时导航透明地浮在 Hero 上；开始向下滚动后改为实底，避免 Hero 文字从导航后透出。
     val navOpaque by remember { derivedStateOf { homeScroll.value > 8 } }
+    val navDownFocus: FocusRequester? = when {
+        loading -> null
+        site == null || error != null -> actionFocus
+        data?.hero?.isNotEmpty() == true -> heroFocus
+        data?.rows?.isNotEmpty() == true -> firstRowFocus
+        else -> null
+    }
 
     LaunchedEffect(site?.key, sourcesVersion, keysVersion, reload) {
         loading = true
@@ -251,7 +258,8 @@ fun HomeScreen(
                 tabs = MainTab.entries.map { it.label },
                 selectedIndex = 0,
                 onSelect = { idx -> router.goMain(MainTab.entries[idx].screen) },
-                selectedFocusRequester = topNavFocus
+                selectedFocusRequester = topNavFocus,
+                downFocusRequester = navDownFocus
             )
         }
     }

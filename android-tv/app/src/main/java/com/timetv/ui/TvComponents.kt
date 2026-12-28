@@ -219,7 +219,9 @@ fun TvTopNav(
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
-    selectedFocusRequester: FocusRequester? = null
+    selectedFocusRequester: FocusRequester? = null,
+    /** 首页把导航叠在 Hero 上时，下键需要显式回到底层内容 */
+    downFocusRequester: FocusRequester? = null
 ) {
     val focusEnabled = LocalTvFocusEnabled.current
     val requesters = remember(tabs.size, selectedIndex, selectedFocusRequester) {
@@ -272,12 +274,20 @@ fun TvTopNav(
                         .then(if (focusEnabled) Modifier else Modifier.focusProperties { canFocus = false })
                         .focusable()
                         .onKeyEvent { ev ->
-                            if (ev.type == KeyEventType.KeyDown &&
-                                (ev.key == Key.DirectionCenter || ev.key == Key.Enter || ev.key == Key.NumPadEnter)
-                            ) {
-                                onSelect(index)
-                                true
-                            } else false
+                            if (ev.type != KeyEventType.KeyDown) return@onKeyEvent false
+                            when {
+                                // 首页导航叠在 Hero 上，必须显式指定下键目标；否则焦点会困在导航栏。
+                                ev.key == Key.DirectionDown && downFocusRequester != null -> {
+                                    runCatching { downFocusRequester.requestFocus() }
+                                    true
+                                }
+                                ev.key == Key.DirectionCenter || ev.key == Key.Enter ||
+                                    ev.key == Key.NumPadEnter -> {
+                                    onSelect(index)
+                                    true
+                                }
+                                else -> false
+                            }
                         }
                         .clip(TvFocus.SmallShape)
                         .background(backgroundColor, TvFocus.SmallShape)
