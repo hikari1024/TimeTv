@@ -72,7 +72,7 @@ object SettingsStore {
         val raw = p().getString(KEY_WATCHLIST, "") ?: return emptyList()
         if (raw.isBlank()) return emptyList()
         return raw.split("\n").mapNotNull { line ->
-            val parts = line.split("|", limit = 5)
+            val parts = line.split("|", limit = 7)
             if (parts.size < 4) return@mapNotNull null
             val id = parts[1].toIntOrNull() ?: return@mapNotNull null
             MediaItem(
@@ -80,7 +80,9 @@ object SettingsStore {
                 mediaType = parts[0],
                 title = parts[2],
                 posterPath = parts[3].ifBlank { null },
-                backdropPath = parts.getOrNull(4)?.ifBlank { null }
+                backdropPath = parts.getOrNull(4)?.ifBlank { null },
+                siteKey = parts.getOrNull(5).orEmpty(),
+                vodId = parts.getOrNull(6).orEmpty()
             )
         }
     }
@@ -107,7 +109,9 @@ object SettingsStore {
                     it.id.toString(),
                     it.title.replace("|", " "),
                     it.posterPath.orEmpty(),
-                    it.backdropPath.orEmpty()
+                    it.backdropPath.orEmpty(),
+                    it.siteKey,
+                    it.vodId
                 ).joinToString("|")
             }
         ).apply()

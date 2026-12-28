@@ -20,7 +20,8 @@ import com.timetv.data.HomeData
 import com.timetv.data.MediaItem
 import com.timetv.data.MediaRow
 import com.timetv.data.SettingsStore
-import com.timetv.data.TmdbRepository
+import com.timetv.data.SourceRepository
+import com.timetv.data.SourceStore
 import com.timetv.ui.widgets.HeroCarouselView
 import com.timetv.ui.widgets.MediaRowView
 import com.timetv.ui.widgets.TopNavBar
@@ -43,9 +44,9 @@ class MainActivity : BaseTvActivity() {
     private var currentTab = 0
     private var restoreRow = 0
     private var restoreCol = 0
-    /** 记录上次加载时的 Key，用于从设置页返回后自动刷新 */
+    /** 记录上次加载时的 Key 与站点，用于从设置页返回后自动刷新 */
     private var keySnapshot = ""
-    private var autoPromptDone = false
+    private var siteSnapshot = ""
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -53,6 +54,7 @@ class MainActivity : BaseTvActivity() {
         restoreRow = SettingsStore.focusRow()
         restoreCol = SettingsStore.focusCol()
         keySnapshot = SettingsStore.apiKey()
+        siteSnapshot = SourceStore.activeSiteKey()
 
         root = FrameLayout(this).apply { setBackgroundColor(getColor(R.color.tv_bg)) }
         setContentView(root)
@@ -110,16 +112,7 @@ class MainActivity : BaseTvActivity() {
         root.addView(errorBox, FrameLayout.LayoutParams(dp(560f), dp(240f)).apply { gravity = Gravity.CENTER })
 
         loadTab(currentTab)
-        // 首次启动无 Key：直接把用户带到填写界面，少按两次遥控器
-        if (!SettingsStore.hasApiKey() && !autoPromptDone) {
-            autoPromptDone = true
-            root.post { openTmdbSetup() }
-        }
-    }
-
-    private fun openTmdbSetup() {
-        startActivity(Intent(this, SettingsActivity::class.java)
-            .putExtra(SettingsActivity.EXTRA_OPEN_TMDB, true))
+        // 启动时不弹出任何设置弹窗：内容源与 TMDB Key 都由用户在设置中主动配置
     }
 
     private fun buildErrorBox(): LinearLayout = LinearLayout(this).apply {
@@ -151,9 +144,9 @@ class MainActivity : BaseTvActivity() {
             setOnClickListener { loadTab(currentTab) }
         }
         val settings = Button(context).apply {
-            text = "填写 Key"
+            text = "去设置"
             asFocusCard(1.06f)
-            setOnClickListener { openTmdbSetup() }
+            setOnClickListener { startActivity(Intent(context, SettingsActivity::class.java)) }
         }
         buttons.addView(retryButton, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { rightMargin = dp(12f) })
         buttons.addView(settings)
@@ -186,27 +179,23 @@ class MainActivity : BaseTvActivity() {
         errorBox.visibility = View.GONE
         loading.visibility = View.VISIBLE
         rowsBox.removeAllViews()
-        if (!SettingsStore.hasApiKey()) {
+        val site = SourceStore.activeSite()
+        if (site == null) {
             loading.visibility = View.GONE
-            showError(getString(R.string.tmdb_first_run_hint))
+            showError(getString(R.string.source_first_run_hint))
             return
         }
+        val onError = { e: Exception ->
+            loading.visibility = View.GONE
+            showError(friendlyError(e))
+        }
+        val onData = { data: com.timetv.data.HomeData ->
+            loading.visibility = View.GONE
+            render(data.hero, data.rows)
+        }
         when (tab) {
-            0 -> TmdbRepository.loadHome(
-                onSuccess = { data -> loading.visibility = View.GONE; render(data.hero, data.rows) },
-                onError = { e -> loading.visibility = View.GONE; showError(friendlyError(e)) }
-            )
-            else -> {
-                val kind = if (tab == 1) "movie" else "tv"
-                TmdbRepository.loadCategory(kind,
-                    onSuccess = { rows ->
-                        loading.visibility = View.GONE
-                        val heroItems = rows.flatMap { it.items }.filter { it.backdropPath != null }.distinctBy { it.id }.take(8)
-                        render(heroItems, rows)
-                    },
-                    onError = { e -> loading.visibility = View.GONE; showError(friendlyError(e)) }
-                )
-            }
+            0 -> SourceRepository.loadHome(site, onData, onError)
+            else -> SourceRepository.loadCategoryRows(site, tab, onData, onError)
         }
     }
 
@@ -272,10 +261,12 @@ class MainActivity : BaseTvActivity() {
 
     override fun onResume() {
         super.onResume()
-        // 从设置页返回后若 Key 发生变化，自动重新拉取首页数据
+        // 从设置页返回后若 Key 或当前站点发生变化，自动重新拉取内容
         val key = SettingsStore.apiKey()
-        if (key != keySnapshot) {
+        val site = SourceStore.activeSiteKey()
+        if (key != keySnapshot || site != siteSnapshot) {
             keySnapshot = key
+            siteSnapshot = site
             loadTab(currentTab)
         }
         if (::hero.isInitialized) hero.currentItem()?.let { updateHeroWatchlistButton(it) }

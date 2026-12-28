@@ -29,18 +29,26 @@ object TmdbRepository {
         }
     }
 
+    /** 源返回的图片是绝对地址，TMDB 返回的是 path；统一在这里兼容，UI 层无需区分 */
+    private fun isAbsolute(path: String): Boolean =
+        path.startsWith("http://", true) || path.startsWith("https://", true)
+
     fun posterUrl(path: String?): String? = path?.let {
-        IMG + (if (SettingsStore.highQuality()) "original" else "w500") + it
+        if (isAbsolute(it)) it
+        else IMG + (if (SettingsStore.highQuality()) "original" else "w500") + it
     }
 
     fun backdropUrl(path: String?, high: Boolean = false): String? = path?.let {
-        IMG + when {
+        if (isAbsolute(it)) it
+        else IMG + when {
             high || SettingsStore.highQuality() -> "original"
             else -> "w1280"
         } + it
     }
 
-    fun profileUrl(path: String?): String? = path?.let { IMG + "w342" + it }
+    fun profileUrl(path: String?): String? = path?.let {
+        if (isAbsolute(it)) it else IMG + "w342" + it
+    }
 
     private fun get(path: String, extraQuery: String = ""): JSONObject {
         val key = SettingsStore.apiKey()

@@ -11,7 +11,11 @@ data class MediaItem(
     val releaseDate: String = "",
     val genreIds: List<Int> = emptyList(),
     val popularity: Double = 0.0,
-    val seasonCount: Int = 0
+    val seasonCount: Int = 0,
+    /** 空壳源模式：来自哪个站点、站点内的影片 ID、当前备注 */
+    val siteKey: String = "",
+    val vodId: String = "",
+    val remarks: String = ""
 ) {
     val key: String get() = "$mediaType:$id"
     val year: String get() = releaseDate.take(4)
@@ -70,5 +74,7 @@ data class MediaDetail(
     val videos: List<VideoItem> = emptyList(),
     val backdrops: List<String> = emptyList(),
     val seasons: List<SeasonInfo> = emptyList(),
-    val similar: List<MediaItem> = emptyList()
+    val similar: List<MediaItem> = emptyList(),
+    /** 空壳源模式：源返回的播放线路与选集 */
+    val playGroups: List<PlayGroup> = emptyList()
 )

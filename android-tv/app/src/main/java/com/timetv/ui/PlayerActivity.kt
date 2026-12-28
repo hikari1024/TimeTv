@@ -30,6 +30,7 @@ class PlayerActivity : BaseTvActivity() {
         const val EXTRA_SEASON = "season"
         const val EXTRA_EPISODE = "episode"
         const val EXTRA_EPISODE_TITLE = "episode_title"
+        const val EXTRA_PLAY_URL = "play_url"
     }
 
     private lateinit var videoView: VideoView
@@ -120,6 +121,8 @@ class PlayerActivity : BaseTvActivity() {
     }
 
     private fun buildPlaybackUrl(): String? {
+        // 内容源详情已给出真实播放地址时优先使用
+        intent.getStringExtra(EXTRA_PLAY_URL)?.takeIf { it.isNotBlank() }?.let { return it }
         val template = SettingsStore.playbackTemplate()
         if (template.isBlank()) return null
         val id = intent.getIntExtra(EXTRA_ID, 0)

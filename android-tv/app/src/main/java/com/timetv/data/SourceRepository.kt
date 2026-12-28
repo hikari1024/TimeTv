@@ -1,0 +1,407 @@
+package com.timetv.data
+
+import android.os.Handler
+import android.os.Looper
+import android.util.Base64
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
+
+/**
+ * 内容源仓库：只负责按用户配置的订阅地址取数据，不内置任何站点、影片或播放地址。
+ *
+ * 已支持：
+ *  - TVBox 配置订阅（JSON 或 base64(JSON)），解析 sites[]，识别 type 0/1/3
+ *  - CMS JSON 接口 (type=0，最常见的 TVBox 源)：分类 / 列表 / 搜索 / 详情 / 播放地址
+ *  - CMS XML 接口 (type=1)：同上，基础字段
+ *  - 直接填写单站点 API 地址
+ *  - 猫源 / py 源：配置可被识别与展示，但 type=3 的 spider 需要 JS/Python 运行时，
+ *    当前 32 位纯 Kotlin 版本不执行脚本，会在界面中标注「需脚本运行时」并跳过加载。
+ */
+object SourceRepository {
+    private const val SEP_GROUP = "\$\$\$"
+    private val executor = Executors.newFixedThreadPool(5)
+    private val main = Handler(Looper.getMainLooper())
+
+    private fun <T> async(callable: Callable<T>, onSuccess: (T) -> Unit, onError: (Exception) -> Unit) {
+        executor.submit {
+            try {
+                val result = callable.call()
+                main.post { onSuccess(result) }
+            } catch (e: Exception) {
+                main.post { onError(e) }
+            }
+        }
+    }
+
+    private fun httpGet(url: String): String {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 15000
+            readTimeout = 20000
+            requestMethod = "GET"
+            instanceFollowRedirects = true
+            setRequestProperty("Accept", "*/*")
+            setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android) TimeTv/0.0.2")
+        }
+        return try {
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = BufferedReader(InputStreamReader(stream ?: conn.inputStream, Charsets.UTF_8)).use { it.readText() }
+            if (code !in 200..299) throw IllegalStateException("HTTP_$code")
+            body
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun apiUrl(api: String, params: Map<String, String>): String {
+        val sep = if (api.contains("?")) "&" else "?"
+        return api + sep + params.entries.joinToString("&") {
+            "${it.key}=${URLEncoder.encode(it.value, "UTF-8")}"
+        }
+    }
+
+    private fun stripHtml(raw: String): String = raw
+        .replace(Regex("<[^>]*>"), "")
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .trim()
+
+    private fun stableId(siteKey: String, vodId: String): Int {
+        val digits = vodId.filter { it.isDigit() }.take(9)
+        val n = digits.toLongOrNull()
+        return if (n != null && n > 0 && n < Int.MAX_VALUE) n.toInt()
+        else (siteKey + vodId).hashCode() and 0x7fffffff
+    }
+
+    private fun guessType(typeName: String): String = when {
+        typeName.contains("剧") || typeName.contains("动漫") || typeName.contains("综艺") -> "tv"
+        else -> "movie"
+    }
+
+    // ---------- 订阅配置 ----------
+
+    fun fetchSubscription(url: String, onSuccess: (List<SourceSite>) -> Unit, onError: (Exception) -> Unit) {
+        async({ parseSubscription(url, httpGet(url)) }, onSuccess, onError)
+    }
+
+    private fun parseSubscription(url: String, body: String): List<SourceSite> {
+        var text = body.trim()
+        if (!text.startsWith("{") && !text.startsWith("[")) {
+            val decoded = try {
+                String(Base64.decode(text.replace(Regex("\\s"), ""), Base64.DEFAULT), Charsets.UTF_8).trim()
+            } catch (_: Exception) {
+                ""
+            }
+            text = if (decoded.startsWith("{") || decoded.startsWith("[")) decoded else {
+                // 不是配置 JSON：允许用户直接填一个单站点 API 地址
+                if (url.startsWith("http", true) &&
+                    (url.contains("provide/vod", true) || url.contains("api.php", true) || url.contains("ac="))
+                ) {
+                    return listOf(
+                        SourceSite(
+                            key = "${url.hashCode() and 0x7fffffff}:single",
+                            name = "自定义站点",
+                            api = url,
+                            type = 0,
+                            subscription = url
+                        )
+                    )
+                }
+                throw IllegalStateException("订阅地址返回的不是有效配置（非 JSON / 非 base64 / 非 API 地址）")
+            }
+        }
+
+        val root = if (text.startsWith("[")) {
+            JSONObject().put("sites", JSONArray(text))
+        } else {
+            JSONObject(text)
+        }
+        val arr = root.optJSONArray("sites") ?: JSONArray()
+        val tag = (url.hashCode() and 0x7fffffff).toString()
+        val out = mutableListOf<SourceSite>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val name = o.optString("name", "").ifBlank { o.optString("title", "站点 ${i + 1}") }
+            val rawKey = o.optString("key", "").ifBlank { "$name:$i" }
+            val api = o.optString("api", "")
+            val type = o.optString("type", "0").toIntOrNull() ?: 0
+            val extRaw = o.opt("ext")
+            val ext = when (extRaw) {
+                null -> ""
+                is String -> extRaw
+                else -> extRaw.toString()
+            }
+            if (api.isBlank() && type != 3) continue
+            out.add(
+                SourceSite(
+                    key = "$tag:$rawKey",
+                    name = name,
+                    api = api,
+                    type = type,
+                    ext = ext,
+                    subscription = url
+                )
+            )
+        }
+        if (out.isEmpty()) throw IllegalStateException("配置中没有可用站点（sites 为空）")
+        return out
+    }
+
+    // ---------- CMS JSON / XML ----------
+
+    private fun parseJsonVodList(body: String, site: SourceSite): VodList {
+        val root = JSONObject(body)
+        val categories = mutableListOf<SourceCategory>()
+        root.optJSONArray("class")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val id = o.optString("type_id", "").ifBlank { o.optString("id", "") }
+                val name = o.optString("type_name", "").ifBlank { o.optString("name", "") }
+                if (id.isNotBlank() && name.isNotBlank()) categories.add(SourceCategory(id, name))
+            }
+        }
+        val items = mutableListOf<MediaItem>()
+        root.optJSONArray("list")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val vid = o.optString("vod_id", "").ifBlank { o.optString("id", "") }
+                val name = o.optString("vod_name", "").ifBlank { o.optString("name", "") }
+                if (vid.isBlank() || name.isBlank()) continue
+                items.add(
+                    MediaItem(
+                        id = stableId(site.key, vid),
+                        mediaType = guessType(o.optString("type_name", "")),
+                        title = name,
+                        overview = stripHtml(o.optString("vod_content", "")),
+                        posterPath = o.optString("vod_pic", "").ifBlank { null },
+                        backdropPath = o.optString("vod_pic", "").ifBlank { null },
+                        voteAverage = o.optString("vod_score", "").toDoubleOrNull() ?: 0.0,
+                        releaseDate = o.optString("vod_year", ""),
+                        siteKey = site.key,
+                        vodId = vid,
+                        remarks = o.optString("vod_remarks", "")
+                    )
+                )
+            }
+        }
+        return VodList(categories, items, root.optInt("pagecount", 1), root.optInt("total", items.size))
+    }
+
+    /** 极简 CMS XML 解析器：只取 TVBox 使用的 class / list / video / dl 字段 */
+    private fun parseXmlVodList(body: String, site: SourceSite): VodList {
+        val categories = mutableListOf<SourceCategory>()
+        val classBlock = Regex("<class[^>]*>([\\s\\S]*?)</class>").find(body)?.groupValues?.get(1).orEmpty()
+        Regex("<ty\\s+id=[\"']([^\"']*)[\"'][^>]*>([\\s\\S]*?)</ty>").findAll(classBlock).forEach { m ->
+            val id = m.groupValues[1].trim()
+            val name = stripHtml(m.groupValues[2])
+            if (id.isNotBlank() && name.isNotBlank()) categories.add(SourceCategory(id, name))
+        }
+        val items = mutableListOf<MediaItem>()
+        val listBlock = Regex("<list[^>]*>([\\s\\S]*?)</list>").find(body)?.groupValues?.get(1)
+            ?: body
+        fun field(block: String, tag: String): String =
+            Regex("<$tag[^>]*>([\\s\\S]*?)</$tag>").find(block)?.groupValues?.get(1)?.let(::stripHtml).orEmpty()
+
+        Regex("<video>([\\s\\S]*?)</video>").findAll(listBlock).forEach { m ->
+            val b = m.groupValues[1]
+            val vid = field(b, "id").ifBlank { field(b, "last") }
+            val name = field(b, "name")
+            if (vid.isBlank() || name.isBlank()) return@forEach
+            items.add(
+                MediaItem(
+                    id = stableId(site.key, vid),
+                    mediaType = guessType(field(b, "type")),
+                    title = name,
+                    overview = field(b, "des").ifBlank { field(b, "note") },
+                    posterPath = field(b, "pic").ifBlank { null },
+                    backdropPath = field(b, "pic").ifBlank { null },
+                    releaseDate = field(b, "year"),
+                    siteKey = site.key,
+                    vodId = vid,
+                    remarks = field(b, "note")
+                )
+            )
+        }
+        val pageCount = Regex("<pagecount[^>]*>([\\s\\S]*?)</pagecount>").find(body)
+            ?.groupValues?.get(1)?.trim()?.toIntOrNull() ?: 1
+        return VodList(categories, items, pageCount, items.size)
+    }
+
+    private fun fetchVodList(
+        site: SourceSite,
+        tid: String = "",
+        page: Int = 1,
+        keyword: String = "",
+        detailId: String = ""
+    ): VodList {
+        val params = LinkedHashMap<String, String>()
+        params["ac"] = if (detailId.isNotBlank()) "detail" else "videolist"
+        if (detailId.isNotBlank()) params["ids"] = detailId
+        if (tid.isNotBlank()) params["t"] = tid
+        if (keyword.isNotBlank()) params["wd"] = keyword
+        if (detailId.isBlank()) params["pg"] = page.toString()
+        val body = httpGet(apiUrl(site.api, params))
+        val parsed = if (site.type == 1) parseXmlVodList(body, site) else parseJsonVodList(body, site)
+        if (parsed.items.isEmpty() && parsed.categories.isEmpty() &&
+            detailId.isBlank() && tid.isBlank() && keyword.isBlank()
+        ) {
+            // 部分源把分类放在 ?ac=list
+            try {
+                val alt = httpGet(apiUrl(site.api, mapOf("ac" to "list")))
+                val altParsed = if (site.type == 1) parseXmlVodList(alt, site) else parseJsonVodList(alt, site)
+                if (altParsed.categories.isNotEmpty() || altParsed.items.isNotEmpty()) return altParsed
+            } catch (_: Exception) {
+            }
+        }
+        return parsed
+    }
+
+    /** 首页：最新更新 + 前几个分类各取第一页，并发请求 */
+    fun loadHome(site: SourceSite, onSuccess: (HomeData) -> Unit, onError: (Exception) -> Unit) {
+        async({
+            val base = fetchVodList(site)
+            val rows = mutableListOf<MediaRow>()
+            if (base.items.isNotEmpty()) rows.add(MediaRow("最新更新", base.items))
+            val picked = base.categories.take(5)
+            val futures = picked.map { cat ->
+                executor.submit(Callable { cat.name to fetchVodList(site, cat.id, 1).items })
+            }
+            futures.forEach { f ->
+                try {
+                    val (name, items) = f.get()
+                    if (items.isNotEmpty()) rows.add(MediaRow(name, items))
+                } catch (_: Exception) {
+                }
+            }
+            if (rows.isEmpty()) throw IllegalStateException("该源没有返回任何内容")
+            val hero = rows.flatMap { it.items }.filter { it.posterPath != null }
+                .distinctBy { it.title }.take(8)
+            HomeData(hero, rows)
+        }, onSuccess, onError)
+    }
+
+    /** 电影 / 剧集页：按分类名称过滤，无匹配时展示全部分类 */
+    fun loadCategoryRows(
+        site: SourceSite,
+        tab: Int,
+        onSuccess: (HomeData) -> Unit,
+        onError: (Exception) -> Unit
+    ) {
+        async({
+            val base = fetchVodList(site)
+            val keywords = if (tab == 1) listOf("电影", "影片", "剧场")
+            else listOf("剧", "连续", "电视", "动漫", "综艺")
+            val cats = base.categories.filter { c -> keywords.any { c.name.contains(it) } }
+                .ifEmpty { base.categories }
+            val rows = mutableListOf<MediaRow>()
+            val futures = cats.take(6).map { cat ->
+                executor.submit(Callable { cat.name to fetchVodList(site, cat.id, 1).items })
+            }
+            futures.forEach { f ->
+                try {
+                    val (name, items) = f.get()
+                    if (items.isNotEmpty()) rows.add(MediaRow(name, items))
+                } catch (_: Exception) {
+                }
+            }
+            if (rows.isEmpty()) throw IllegalStateException("该源没有匹配的分类内容")
+            val hero = rows.flatMap { it.items }.filter { it.posterPath != null }
+                .distinctBy { it.title }.take(8)
+            HomeData(hero, rows)
+        }, onSuccess, onError)
+    }
+
+    fun search(
+        site: SourceSite,
+        keyword: String,
+        onSuccess: (List<MediaItem>) -> Unit,
+        onError: (Exception) -> Unit
+    ) {
+        async({
+            if (keyword.isBlank()) return@async emptyList()
+            val first = try {
+                fetchVodList(site, keyword = keyword).items
+            } catch (_: Exception) {
+                emptyList()
+            }
+            if (first.isNotEmpty()) return@async first
+            // 少数源用 ac=search
+            val alt = httpGet(apiUrl(site.api, mapOf("ac" to "search", "wd" to keyword)))
+            if (site.type == 1) parseXmlVodList(alt, site).items
+            else parseJsonVodList(alt, site).items
+        }, onSuccess, onError)
+    }
+
+    fun loadDetail(
+        site: SourceSite,
+        vodId: String,
+        onSuccess: (VodDetail) -> Unit,
+        onError: (Exception) -> Unit
+    ) {
+        async({
+            var list = fetchVodList(site, detailId = vodId)
+            if (list.items.isEmpty()) {
+                // 部分源详情走 ac=videolist&ids=
+                val alt = httpGet(apiUrl(site.api, mapOf("ac" to "videolist", "ids" to vodId)))
+                list = if (site.type == 1) parseXmlVodList(alt, site) else parseJsonVodList(alt, site)
+            }
+            val item = list.items.firstOrNull()
+                ?: throw IllegalStateException("该源未返回影片详情")
+
+            val groups = mutableListOf<PlayGroup>()
+            try {
+                if (site.type != 1) {
+                    val body = httpGet(apiUrl(site.api, mapOf("ac" to "detail", "ids" to vodId)))
+                    val o = JSONObject(body).optJSONArray("list")?.optJSONObject(0)
+                    o?.let {
+                        parsePlayUrls(it.optString("vod_play_from", ""), it.optString("vod_play_url", ""), groups)
+                    }
+                } else {
+                    val body = httpGet(apiUrl(site.api, mapOf("ac" to "videolist", "ids" to vodId)))
+                    val dd = Regex("<dd>([\\s\\S]*?)</dd>").find(body)?.groupValues?.get(1).orEmpty()
+                    val eps = dd.split("#").mapNotNull { seg ->
+                        val parts = seg.split('$', limit = 2)
+                        val url = parts.getOrNull(1)?.trim().orEmpty()
+                        if (url.isBlank()) null else PlayEpisode(parts[0].trim().ifBlank { "播放" }, url)
+                    }
+                    if (eps.isNotEmpty()) groups.add(PlayGroup("默认线路", eps))
+                }
+            } catch (_: Exception) {
+                // 详情结构不标准时仍展示简介与海报，只是没有选集
+            }
+            VodDetail(item, item.overview, groups, list.categories)
+        }, onSuccess, onError)
+    }
+
+    private fun parsePlayUrls(from: String, playUrl: String, out: MutableList<PlayGroup>) {
+        val names = from.split(SEP_GROUP).map { it.trim() }
+        val blocks = playUrl.split(SEP_GROUP)
+        val count = maxOf(names.size, blocks.size)
+        for (i in 0 until count) {
+            val eps = blocks.getOrNull(i).orEmpty().split("#").mapNotNull { seg ->
+                val parts = seg.split('$', limit = 2)
+                val url = parts.getOrNull(1)?.trim().orEmpty()
+                if (url.isBlank()) null else PlayEpisode(parts[0].trim().ifBlank { "播放" }, url)
+            }
+            if (eps.isNotEmpty()) out.add(PlayGroup(names.getOrNull(i)?.ifBlank { "默认线路" } ?: "默认线路", eps))
+        }
+    }
+
+    /** 供设置页检测单个站点是否可用（只请求分类接口） */
+    fun probe(site: SourceSite, onResult: (Boolean, String) -> Unit) {
+        async({
+            val list = fetchVodList(site)
+            true to "可用 · ${list.categories.size} 个分类 / ${list.items.size} 条内容"
+        }, { (ok, msg) -> onResult(ok, msg) }, { e -> onResult(false, e.message ?: "不可达") })
+    }
+}

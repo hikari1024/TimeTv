@@ -26,8 +26,12 @@ import com.timetv.data.EpisodeInfo
 import com.timetv.data.MediaDetail
 import com.timetv.data.MediaItem
 import com.timetv.data.MediaRow
+import com.timetv.data.PlayGroup
 import com.timetv.data.SettingsStore
+import com.timetv.data.SourceRepository
+import com.timetv.data.SourceStore
 import com.timetv.data.TmdbRepository
+import com.timetv.data.VodDetail
 import com.timetv.ui.widgets.BackdropCardView
 import com.timetv.ui.widgets.CastCardView
 import com.timetv.ui.widgets.EpisodeCardView
@@ -44,10 +48,17 @@ class DetailActivity : BaseTvActivity() {
         const val EXTRA_TYPE = "type"
         const val EXTRA_ID = "id"
         const val EXTRA_ITEM = "item"
+        const val EXTRA_TITLE = "title"
+        const val EXTRA_POSTER = "poster"
+        const val EXTRA_SITE = "site"
+        const val EXTRA_VOD_ID = "vod_id"
     }
 
     private var type = "movie"
     private var id = -1
+    private var sourceKey = ""
+    private var vodId = ""
+    private var fallbackTitle = ""
     private lateinit var root: FrameLayout
     private lateinit var scrollView: ScrollView
     private lateinit var content: LinearLayout
@@ -74,6 +85,9 @@ class DetailActivity : BaseTvActivity() {
         super.onCreate(savedInstanceState)
         type = intent.getStringExtra(EXTRA_TYPE) ?: "movie"
         id = intent.getIntExtra(EXTRA_ID, -1)
+        sourceKey = intent.getStringExtra(EXTRA_SITE).orEmpty()
+        vodId = intent.getStringExtra(EXTRA_VOD_ID).orEmpty()
+        fallbackTitle = intent.getStringExtra(EXTRA_TITLE).orEmpty()
         if (id < 0) { finish(); return }
 
         root = FrameLayout(this).apply { setBackgroundColor(getColor(R.color.tv_bg)) }
@@ -226,18 +240,77 @@ class DetailActivity : BaseTvActivity() {
     }
 
     private fun load() {
-        TmdbRepository.loadDetail(type, id,
-            onSuccess = { data ->
-                loading.visibility = View.GONE
-                detail = data
-                render(data)
+        val site = if (sourceKey.isNotBlank()) SourceStore.site(sourceKey)?.takeIf { it.supported } else null
+        if (site != null && vodId.isNotBlank()) {
+            SourceRepository.loadDetail(site, vodId,
+                onSuccess = { vod ->
+                    loading.visibility = View.GONE
+                    if (SettingsStore.hasApiKey()) enhanceThenRender(vod) else renderVod(vod)
+                },
+                onError = { e -> onLoadFailed(e) }
+            )
+        } else {
+            TmdbRepository.loadDetail(type, id,
+                onSuccess = { data ->
+                    loading.visibility = View.GONE
+                    detail = data
+                    render(data)
+                },
+                onError = { e -> onLoadFailed(e) }
+            )
+        }
+    }
+
+    private fun onLoadFailed(e: Exception) {
+        loading.visibility = View.GONE
+        toast(friendlyError(e))
+        titleView.text = fallbackTitle.ifBlank { "加载失败" }
+        playButton.setOnClickListener { load() }
+    }
+
+    private fun renderVod(vod: VodDetail) {
+        val d = MediaDetail(
+            item = vod.item,
+            tagline = vod.item.remarks,
+            playGroups = vod.groups
+        )
+        detail = d
+        render(d)
+    }
+
+    /** 若用户填了 TMDB Key，用标题匹配结果补充海报、剧照、演员与评分；失败不阻断观影 */
+    private fun enhanceThenRender(vod: VodDetail) {
+        TmdbRepository.search(vod.item.title,
+            onSuccess = { found ->
+                val match = found.firstOrNull()
+                if (match == null) { renderVod(vod); return@search }
+                TmdbRepository.loadDetail(match.mediaType, match.id,
+                    onSuccess = { tmdb ->
+                        val d = MediaDetail(
+                            item = vod.item.copy(
+                                posterPath = vod.item.posterPath ?: tmdb.item.posterPath,
+                                backdropPath = vod.item.backdropPath ?: tmdb.item.backdropPath,
+                                voteAverage = if (vod.item.voteAverage > 0) vod.item.voteAverage
+                                else tmdb.item.voteAverage
+                            ),
+                            tagline = tmdb.tagline.ifBlank { vod.item.remarks },
+                            runtime = tmdb.runtime,
+                            genres = tmdb.genres,
+                            status = tmdb.status,
+                            cast = tmdb.cast,
+                            videos = tmdb.videos,
+                            backdrops = tmdb.backdrops,
+                            seasons = tmdb.seasons,
+                            similar = tmdb.similar,
+                            playGroups = vod.groups
+                        )
+                        detail = d
+                        render(d)
+                    },
+                    onError = { renderVod(vod) }
+                )
             },
-            onError = { e ->
-                loading.visibility = View.GONE
-                toast(friendlyError(e))
-                titleView.text = "加载失败"
-                playButton.setOnClickListener { load() }
-            }
+            onError = { renderVod(vod) }
         )
     }
 
@@ -271,8 +344,13 @@ class DetailActivity : BaseTvActivity() {
         }
 
         updateWatchlistLabel(item)
+        val firstEpisode = d.playGroups.firstOrNull()?.episodes?.firstOrNull()
         playButton.setOnClickListener {
-            openPlayer(item, season = 1, episode = 1, episodeTitle = "")
+            if (firstEpisode != null) {
+                openPlayer(item, episodeTitle = firstEpisode.name, playUrl = firstEpisode.url)
+            } else {
+                openPlayer(item, season = 1, episode = 1, episodeTitle = "")
+            }
         }
         listButton.setOnClickListener {
             val added = SettingsStore.toggleWatchlist(item)
@@ -307,7 +385,9 @@ class DetailActivity : BaseTvActivity() {
             )
         }
 
-        if (type == "tv" && d.seasons.isNotEmpty()) {
+        if (d.playGroups.isNotEmpty()) {
+            renderPlayGroups(d)
+        } else if (type == "tv" && d.seasons.isNotEmpty()) {
             renderEpisodes(d)
         }
 
@@ -318,6 +398,54 @@ class DetailActivity : BaseTvActivity() {
         }
 
         scrollView.post { playButton.requestFocus() }
+    }
+
+    /** 内容源返回的播放线路与选集，点击直接播放真实地址 */
+    private fun renderPlayGroups(d: MediaDetail) {
+        val groups = d.playGroups
+        val total = groups.sumOf { it.episodes.size }
+        sections.addView(sectionTitle("选集 · $total 集 · ${groups.size} 条线路"),
+            LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        val episodesBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        sections.addView(episodesBox, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+
+        fun episodeChip(): TextView = TextView(this).apply {
+            textSize = 14f
+            setTextColor(Color.WHITE)
+            setTypeface(Typeface.DEFAULT_BOLD)
+            gravity = Gravity.CENTER
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setPadding(dp(14f), dp(10f), dp(14f), dp(10f))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#232835")); cornerRadius = dp(8f).toFloat()
+            }
+            asFocusCard(1.08f)
+            roundCorners(8f)
+            layoutParams = RecyclerView.LayoutParams(dp(160f), dp(64f))
+        }
+
+        fun loadGroup(index: Int) {
+            episodesBox.removeAllViews()
+            val g = groups.getOrNull(index) ?: return
+            if (g.episodes.isEmpty()) return
+            val row = horizontalRow(
+                g.episodes,
+                { episodeChip() },
+                { v, ep, _ -> v.text = ep.name }
+            ) { ep, _ -> openPlayer(d.item, episodeTitle = ep.name, playUrl = ep.url) }
+            episodesBox.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, dp(100f)))
+        }
+
+        if (groups.size > 1) {
+            val chips = horizontalRow(groups, { episodeChip() }, { v, g, _ -> v.text = g.name }) { _, idx ->
+                loadGroup(idx)
+            }
+            chips.setTag(R.id.tv_focus_scroll, 0.2f)
+            sections.addView(chips, LinearLayout.LayoutParams(MATCH_PARENT, dp(90f))
+                .apply { bottomMargin = dp(10f) })
+        }
+        loadGroup(0)
     }
 
     private fun renderEpisodes(d: MediaDetail) {

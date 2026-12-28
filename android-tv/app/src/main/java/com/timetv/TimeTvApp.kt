@@ -6,11 +6,13 @@ import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.timetv.data.SettingsStore
+import com.timetv.data.SourceStore
 
 class TimeTvApp : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
         SettingsStore.init(this)
+        SourceStore.init(this)
     }
 
     override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)

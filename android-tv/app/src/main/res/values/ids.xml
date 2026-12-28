@@ -8,6 +8,8 @@
     <item name="media_row_recycler" type="id" />
     <item name="editor_title" type="id" />
     <item name="editor_status" type="id" />
+    <item name="editor_input" type="id" />
+    <item name="editor_save" type="id" />
     <item name="editor_toggle_mask" type="id" />
     <item name="editor_clear" type="id" />
 </resources>
