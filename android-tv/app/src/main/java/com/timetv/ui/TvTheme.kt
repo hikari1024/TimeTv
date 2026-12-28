@@ -18,9 +18,9 @@ import androidx.tv.material3.darkColorScheme
 
 /** 全局色彩，对应 res/values/colors.xml，保证 Compose 与系统主题一致 */
 object TvColors {
-    val Bg = Color(0xFF0B0D12)
-    val Surface = Color(0xFF161922)
-    val Surface2 = Color(0xFF212633)
+    val Bg = Color(0xFF07090D)
+    val Surface = Color(0xFF11151D)
+    val Surface2 = Color(0xFF1C222C)
     val TextPrimary = Color(0xFFF5F7FA)
     val TextSecondary = Color(0xFFA8B0C0)
     val TextMuted = Color(0xFF6E778B)
@@ -36,12 +36,12 @@ object TvColors {
 
 /** TV 安全区：避免电视过扫描裁切，同时给焦点放大留出空间 */
 object TvSafe {
-    val Horizontal = 56.dp
+    val Horizontal = 52.dp
     val Top = 28.dp
     val Bottom = 44.dp
-    val RowGap = 28.dp
-    val CardGap = 18.dp
-    val NavHeight = 68.dp
+    val RowGap = 26.dp
+    val CardGap = 16.dp
+    val NavHeight = 64.dp
 }
 
 /**
@@ -49,9 +49,8 @@ object TvSafe {
  *
  * 所有 TV 组件（卡片、按钮、导航项、输入框、选集、设置项）都从这里取焦点参数，
  * 确保「聚焦 vs 未聚焦」在任何页面都有一致的强区分：
- *  - 3dp 纯白描边 + 外发光
- *  - 1.08 倍放大
- *  - 容器色抬升
+ *  - 设置项 / 按钮 / 非首页卡片：3dp 纯白描边 + 外发光 + 1.08 倍放大
+ *  - 首页海报与 Hero：无描边，仅缩放 + 阴影（borderlessCard*）
  */
 object TvFocus {
     val FocusBorderWidth: Dp = 3.dp
@@ -59,8 +58,10 @@ object TvFocus {
     val FocusedScale = 1.08f
     val PressedScale = 1.02f
     val GlowElevation: Dp = 14.dp
-    val Shape = RoundedCornerShape(14.dp)
-    val SmallShape = RoundedCornerShape(10.dp)
+    val Shape = RoundedCornerShape(12.dp)
+    val PosterShape = RoundedCornerShape(8.dp)
+    val HeroShape = RoundedCornerShape(14.dp)
+    val SmallShape = RoundedCornerShape(8.dp)
 
     @ReadOnlyComposable
     @Composable
@@ -73,8 +74,29 @@ object TvFocus {
     @ReadOnlyComposable
     @Composable
     fun cardIdleBorder(): Border = Border(
-        border = BorderStroke(IdleBorderWidth, TvColors.Divider),
+        border = BorderStroke(IdleBorderWidth, TvColors.Divider.copy(alpha = 0.45f)),
         shape = Shape
+    )
+
+    /** 首页海报 / Hero 使用：无白边，仅保留缩放、阴影与焦点光晕 */
+    @ReadOnlyComposable
+    @Composable
+    fun borderlessCardBorder() = CardDefaults.border(
+        border = Border(
+            border = BorderStroke(0.dp, Color.Transparent),
+            inset = 0.dp,
+            shape = PosterShape
+        ),
+        focusedBorder = Border(
+            border = BorderStroke(0.dp, Color.Transparent),
+            inset = 0.dp,
+            shape = PosterShape
+        ),
+        pressedBorder = Border(
+            border = BorderStroke(0.dp, Color.Transparent),
+            inset = 0.dp,
+            shape = PosterShape
+        )
     )
 
     @ReadOnlyComposable
@@ -116,6 +138,20 @@ object TvFocus {
         glow = Glow.None,
         focusedGlow = focusedGlow(),
         pressedGlow = focusedGlow()
+    )
+
+    @ReadOnlyComposable
+    @Composable
+    fun borderlessCardGlow() = CardDefaults.glow(
+        glow = Glow.None,
+        focusedGlow = Glow(Color(0x99000000), 20.dp),
+        pressedGlow = Glow(Color(0x99000000), 20.dp)
+    )
+
+    fun borderlessCardScale(): CardScale = CardDefaults.scale(
+        scale = 1f,
+        focusedScale = 1.065f,
+        pressedScale = 1.03f
     )
 
     @ReadOnlyComposable

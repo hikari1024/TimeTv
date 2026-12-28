@@ -22,12 +22,13 @@ import java.util.concurrent.Executors
  *  - CMS JSON 接口 (type=0，最常见的 TVBox 源)：分类 / 列表 / 搜索 / 详情 / 播放地址
  *  - CMS XML 接口 (type=1)：同上，基础字段
  *  - 直接填写单站点 API 地址
- *  - 猫源 / py 源：配置可被识别与展示，但 type=3 的 spider 需要 JS/Python 运行时，
- *    当前 32 位纯 Kotlin 版本不执行脚本，会在界面中标注「需脚本运行时」并跳过加载。
+ *  - 猫源 JAR / Dex、QuickJS 与 Python 源：对应运行时随 APK 内置，无需手动开启或下载模块
  */
 object SourceRepository {
     private const val SEP_GROUP = "\$\$\$"
-    private val executor = Executors.newFixedThreadPool(5)
+    // loadHome / loadCategoryRows 会在任务内部再并发拉取分类页，线程池需预留足够工作线程，
+    // 避免多个页面同时加载时外层任务占满线程、等待内层任务而死锁。
+    private val executor = Executors.newFixedThreadPool(12)
     private val main = Handler(Looper.getMainLooper())
 
     private fun <T> async(callable: Callable<T>, onSuccess: (T) -> Unit, onError: (Exception) -> Unit) {
@@ -137,7 +138,11 @@ object SourceRepository {
 
     // ---------- 订阅配置 ----------
 
-    fun fetchSubscription(url: String, onSuccess: (List<SourceSite>) -> Unit, onError: (Exception) -> Unit) {
+    fun fetchSubscription(
+        url: String,
+        onSuccess: (SubscriptionContent) -> Unit,
+        onError: (Exception) -> Unit
+    ) {
         async({
             val normalized = normalizeUrl(url)
             val body = try {
@@ -165,7 +170,7 @@ object SourceRepository {
     }
 
     /** 调用订阅同源的 /api/decode.php 还原图载加密配置 */
-    private fun decodeEncryptedSubscription(rawUrl: String, normalized: String): List<SourceSite> {
+    private fun decodeEncryptedSubscription(rawUrl: String, normalized: String): SubscriptionContent {
         val u = URL(normalized)
         val portPart = if (u.port != -1) ":${u.port}" else ""
         val endpoint = "${u.protocol}://${u.host}$portPart/api/decode.php"
@@ -184,7 +189,8 @@ object SourceRepository {
         return parseSubscription(rawUrl, plain)
     }
 
-    private fun parseSubscription(url: String, body: String): List<SourceSite> {
+    private fun parseSubscription(url: String, body: String): SubscriptionContent {
+        val baseUrl = normalizeUrl(url)
         var text = body.trim()
         if (!text.startsWith("{") && !text.startsWith("[")) {
             val decoded = try {
@@ -197,13 +203,15 @@ object SourceRepository {
                 if (url.startsWith("http", true) &&
                     (url.contains("provide/vod", true) || url.contains("api.php", true) || url.contains("ac="))
                 ) {
-                    return listOf(
-                        SourceSite(
-                            key = "${url.hashCode() and 0x7fffffff}:single",
-                            name = "自定义站点",
-                            api = url,
-                            type = 0,
-                            subscription = url
+                    return SubscriptionContent(
+                        sites = listOf(
+                            SourceSite(
+                                key = "${url.hashCode() and 0x7fffffff}:single",
+                                name = "自定义站点",
+                                api = url,
+                                type = 0,
+                                subscription = url
+                            )
                         )
                     )
                 }
@@ -218,9 +226,10 @@ object SourceRepository {
         }
         val arr = root.optJSONArray("sites") ?: JSONArray()
         // 订阅级 spider 包：type=3 站点的全部逻辑都在这个 dex 包里
-        val spiderSpec = root.optString("spider", "").ifBlank {
+        val rawSpiderSpec = root.optString("spider", "").ifBlank {
             root.opt("spider")?.toString().orEmpty().let { if (it == "null") "" else it }
         }
+        val spiderSpec = UrlUtils.resolveSpec(rawSpiderSpec, baseUrl)
         val tag = (url.hashCode() and 0x7fffffff).toString()
         val out = mutableListOf<SourceSite>()
         for (i in 0 until arr.length()) {
@@ -228,6 +237,8 @@ object SourceRepository {
             val name = o.optString("name", "").ifBlank { o.optString("title", "站点 ${i + 1}") }
             val rawKey = o.optString("key", "").ifBlank { "$name:$i" }
             val api = o.optString("api", "")
+            val scriptUrl = if (UrlUtils.isScriptApi(api)) UrlUtils.resolve(baseUrl, api) else ""
+            val jar = UrlUtils.resolveSpec(o.optString("jar", ""), baseUrl)
             val type = o.optString("type", "0").toIntOrNull() ?: 0
             val extRaw = o.opt("ext")
             val ext = when (extRaw) {
@@ -236,6 +247,9 @@ object SourceRepository {
                 else -> extRaw.toString()
             }
             if (api.isBlank() && type != 3) continue
+            if (type == 3 && !UrlUtils.isScriptApi(api) && !api.startsWith("csp_", true) &&
+                !UrlUtils.isJarApi(api) && jar.isBlank() && spiderSpec.isBlank()
+            ) continue
             out.add(
                 SourceSite(
                     key = "$tag:$rawKey",
@@ -244,31 +258,49 @@ object SourceRepository {
                     type = type,
                     ext = ext,
                     subscription = url,
-                    spider = spiderSpec
+                    spider = spiderSpec,
+                    jar = jar,
+                    scriptUrl = scriptUrl
                 )
             )
         }
-        if (out.isEmpty()) throw IllegalStateException("配置中没有可用站点（sites 为空）")
-        return out
+        val lives = mutableListOf<LiveSource>()
+        root.optJSONArray("lives")?.let { arrLives ->
+            for (i in 0 until arrLives.length()) {
+                val o = arrLives.optJSONObject(i) ?: continue
+                val rawUrl = o.optString("url", "").ifBlank { o.optString("api", "") }
+                if (rawUrl.isBlank()) continue
+                val liveUrl = UrlUtils.resolve(baseUrl, rawUrl)
+                if (!liveUrl.startsWith("http", true)) continue
+                val logo = UrlUtils.imageUrl(baseUrl, o.optString("logo", "")).orEmpty()
+                lives.add(
+                    LiveSource(
+                        subscription = url,
+                        name = o.optString("name", "").ifBlank { "直播 ${i + 1}" },
+                        url = liveUrl,
+                        group = o.optString("group", ""),
+                        ua = o.optString("ua", ""),
+                        logo = logo
+                    )
+                )
+            }
+        }
+        if (out.isEmpty() && lives.isEmpty()) {
+            throw IllegalStateException("配置中没有可用站点或直播列表")
+        }
+        return SubscriptionContent(out, lives)
     }
 
-    // ---------- dex spider (type=3) ----------
+    // ---------- 内置脚本运行时 (type=3) ----------
 
-    /** 脚本运行时是显式开启的实验能力，未开启时给出可操作的提示而不是笼统报错 */
-    private fun requireSpiderRuntime(site: SourceSite) {
-        if (!SettingsStore.spiderRuntimeEnabled()) {
-            throw IllegalStateException("该站点是脚本类源，请在「设置 → 脚本运行时」开启实验性脚本运行时后再加载")
-        }
-        if (site.spider.isBlank()) {
-            throw IllegalStateException("订阅未提供 spider 包，无法加载该脚本类源")
-        }
+    private fun scriptSession(site: SourceSite): ScriptSession {
+        val app = SpiderRuntime.context()
+            ?: throw IllegalStateException("应用尚未完成初始化，无法加载脚本源")
+        return ScriptRuntime.session(site, app)
     }
 
     private fun spiderDetail(site: SourceSite, vodId: String): Pair<VodList, String> {
-        requireSpiderRuntime(site)
-        val spider = SpiderRuntime.spider(site)
-        runCatching { SpiderRuntime.call(spider, "init", SpiderRuntime.context(), site.ext) }
-        val raw = SpiderRuntime.call(spider, "detailContent", listOf(vodId))
+        val raw = scriptSession(site).detailContent(listOf(vodId))
         if (raw.isBlank()) throw IllegalStateException("spider 未返回详情")
         return parseJsonVodList(raw, site) to raw
     }
@@ -281,15 +313,11 @@ object SourceRepository {
         detailId: String
     ): VodList {
         if (detailId.isNotBlank()) return spiderDetail(site, detailId).first
-        requireSpiderRuntime(site)
-        val spider = SpiderRuntime.spider(site)
-        runCatching { SpiderRuntime.call(spider, "init", SpiderRuntime.context(), site.ext) }
+        val session = scriptSession(site)
         val json = when {
-            keyword.isNotBlank() -> SpiderRuntime.call(spider, "searchContent", keyword, false)
-            tid.isNotBlank() -> SpiderRuntime.call(
-                spider, "categoryContent", tid, page.toString(), false, HashMap<String, String>()
-            )
-            else -> SpiderRuntime.call(spider, "homeContent", true)
+            keyword.isNotBlank() -> session.searchContent(keyword, false, page.toString())
+            tid.isNotBlank() -> session.categoryContent(tid, page.toString(), false, emptyMap())
+            else -> session.homeContent(true)
         }
         if (json.isBlank()) throw IllegalStateException("spider 未返回数据")
         return parseJsonVodList(json, site)
@@ -299,6 +327,27 @@ object SourceRepository {
     private fun extractSpiderPlayGroups(raw: String, out: MutableList<PlayGroup>) {
         val o = JSONObject(raw).optJSONArray("list")?.optJSONObject(0) ?: return
         parsePlayUrls(o.optString("vod_play_from", ""), o.optString("vod_play_url", ""), out)
+    }
+
+    /** 将选集里的播放值交给脚本 playerContent 解析成真正可播放的 URL */
+    fun resolvePlay(
+        site: SourceSite,
+        flag: String,
+        id: String,
+        onSuccess: (String) -> Unit,
+        onError: (Exception) -> Unit
+    ) {
+        async({
+            val raw = scriptSession(site).playerContent(flag, id, emptyList())
+            val url = ScriptRuntime.playUrl(raw)
+            if (url.isBlank()) throw IllegalStateException("脚本未返回可播放地址")
+            if (!url.startsWith("http://", true) && !url.startsWith("https://", true) &&
+                !url.startsWith("rtmp://", true) && !url.startsWith("rtsp://", true)
+            ) {
+                throw IllegalStateException("脚本返回的播放地址需要额外解析：${url.take(80)}")
+            }
+            url
+        }, onSuccess, onError)
     }
 
     // ---------- CMS JSON / XML ----------
@@ -321,14 +370,19 @@ object SourceRepository {
                 val vid = o.optString("vod_id", "").ifBlank { o.optString("id", "") }
                 val name = o.optString("vod_name", "").ifBlank { o.optString("name", "") }
                 if (vid.isBlank() || name.isBlank()) continue
+                val base = if (site.api.startsWith("http", true)) site.api else site.subscription
+                val poster = UrlUtils.imageUrl(base, o.optString("vod_pic", ""))
+                val backdropRaw = o.optString("vod_pic_slide", "")
+                    .ifBlank { o.optString("vod_pic_bg", "") }
+                val backdrop = UrlUtils.imageUrl(base, backdropRaw)
                 items.add(
                     MediaItem(
                         id = stableId(site.key, vid),
                         mediaType = guessType(o.optString("type_name", "")),
                         title = name,
                         overview = stripHtml(o.optString("vod_content", "")),
-                        posterPath = o.optString("vod_pic", "").ifBlank { null },
-                        backdropPath = o.optString("vod_pic", "").ifBlank { null },
+                        posterPath = poster,
+                        backdropPath = backdrop,
                         voteAverage = o.optString("vod_score", "").toDoubleOrNull() ?: 0.0,
                         releaseDate = o.optString("vod_year", ""),
                         siteKey = site.key,
@@ -361,14 +415,20 @@ object SourceRepository {
             val vid = field(b, "id").ifBlank { field(b, "last") }
             val name = field(b, "name")
             if (vid.isBlank() || name.isBlank()) return@forEach
+            val base = if (site.api.startsWith("http", true)) site.api else site.subscription
+            val poster = UrlUtils.imageUrl(base, field(b, "pic"))
+            val backdrop = UrlUtils.imageUrl(
+                base,
+                field(b, "pic_slide").ifBlank { field(b, "pic_bg") }
+            )
             items.add(
                 MediaItem(
                     id = stableId(site.key, vid),
                     mediaType = guessType(field(b, "type")),
                     title = name,
                     overview = field(b, "des").ifBlank { field(b, "note") },
-                    posterPath = field(b, "pic").ifBlank { null },
-                    backdropPath = field(b, "pic").ifBlank { null },
+                    posterPath = poster,
+                    backdropPath = backdrop,
                     releaseDate = field(b, "year"),
                     siteKey = site.key,
                     vodId = vid,

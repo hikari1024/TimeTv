@@ -26,9 +26,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
 import com.timetv.data.HomeData
+import com.timetv.data.MediaItem
+import com.timetv.data.MediaRow
+import com.timetv.data.SettingsStore
 import com.timetv.data.SourceRepository
 import com.timetv.data.SourceStore
+import com.timetv.data.TmdbRepository
 import com.timetv.ui.AppRouter
+import com.timetv.ui.MainTab
 import com.timetv.ui.Screen
 import com.timetv.ui.TvColors
 import com.timetv.ui.TvHeroCarousel
@@ -38,16 +43,12 @@ import com.timetv.ui.TvSafe
 import com.timetv.ui.TvStateBox
 import com.timetv.ui.TvTopNav
 
-private val MAIN_TABS = listOf("首页", "电影", "剧集", "搜索", "我的片单", "设置")
-
-/** 首页 / 电影 / 剧集，共享同一套焦点规则：进入即聚焦首项，返回恢复上次焦点 */
+/** 首页：Hero + 站源/内置脚本源的内容行，海报行只展示海报，不叠加片名和角标 */
 @Composable
 fun HomeScreen(
     router: AppRouter,
-    tab: Int,
     sourcesVersion: Int,
-    keysVersion: Int,
-    onTabChange: (Int) -> Unit
+    keysVersion: Int
 ) {
     val site = SourceStore.activeSite()
     var data by remember { mutableStateOf<HomeData?>(null) }
@@ -59,54 +60,89 @@ fun HomeScreen(
     val heroFocus = remember { FocusRequester() }
     val firstRowFocus = remember { FocusRequester() }
     val actionFocus = remember { FocusRequester() }
+    val topNavFocus = remember { FocusRequester() }
+    val rowFocusRequesters = remember { mutableMapOf<String, FocusRequester>() }
+    var lastFocusedKey by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(tab, site?.key, sourcesVersion, keysVersion, reload) {
+    LaunchedEffect(site?.key, sourcesVersion, keysVersion, reload) {
         loading = true
         error = null
         data = null
+        lastFocusedKey = null
         val currentSite = SourceStore.activeSite()
         if (currentSite == null) {
             loading = false
             return@LaunchedEffect
         }
-        val onData: (HomeData) -> Unit = { d ->
-            data = d
+        val onData: (HomeData) -> Unit = { loaded ->
+            data = loaded
             loading = false
+            // 首页先立即渲染站源，再异步补 TMDB 图片路径；站源图失败/缺失时由 TMDB 兜底。
+            if (SettingsStore.hasApiKey()) {
+                TmdbRepository.enrichHomeImages(loaded) { updated ->
+                    if (SourceStore.activeSite()?.key == currentSite.key) {
+                        data = data?.replaceTmdbItem(updated)
+                    }
+                }
+            }
         }
         val onErr: (Exception) -> Unit = { e ->
             error = friendlyLoadError(e)
             loading = false
         }
-        if (tab == 0) SourceRepository.loadHome(currentSite, onData, onErr)
-        else SourceRepository.loadCategoryRows(currentSite, tab, onData, onErr)
+        SourceRepository.loadHome(currentSite, onData, onErr)
     }
 
     // 从详情页返回时恢复离开前的焦点卡片
     val stackSize = router.stack.size
     LaunchedEffect(stackSize) {
         if (stackSize == 1 && data != null) {
-            if (!contentFocus.restoreFocusedChild()) {
+            val targetKey = lastFocusedKey
+            val restored = when {
+                targetKey == "hero" -> runCatching { heroFocus.requestFocus() }.isSuccess
+                targetKey != null -> rowFocusRequesters[targetKey]?.let {
+                    runCatching { it.requestFocus() }.isSuccess
+                } == true
+                else -> false
+            }
+            if (!restored && !contentFocus.restoreFocusedChild()) {
                 runCatching {
                     if (data?.hero?.isNotEmpty() == true) heroFocus.requestFocus()
-                    else firstRowFocus.requestFocus()
+                    else data?.rows?.firstOrNull()?.let { first ->
+                        val key = rowFocusKey(
+                            0,
+                            first.title,
+                            "${first.items.firstOrNull()?.key.orEmpty()}:0"
+                        )
+                        rowFocusRequesters[key]?.requestFocus() ?: firstRowFocus.requestFocus()
+                    }
                 }
             }
         }
     }
 
     // 数据就绪后自动给首个可交互项焦点
-    LaunchedEffect(data) {
-        val d = data ?: return@LaunchedEffect
-        if (d.hero.isNotEmpty()) runCatching { heroFocus.requestFocus() }
-        else if (d.rows.isNotEmpty()) runCatching { firstRowFocus.requestFocus() }
+    LaunchedEffect(data?.hero?.size, data?.rows?.size) {
+        val current = data ?: return@LaunchedEffect
+        if (current.hero.isNotEmpty()) runCatching { heroFocus.requestFocus() }
+        else if (current.rows.isNotEmpty()) runCatching {
+            val first = current.rows.first()
+            val key = rowFocusKey(
+                0,
+                first.title,
+                "${first.items.firstOrNull()?.key.orEmpty()}:0"
+            )
+            rowFocusRequesters[key]?.requestFocus() ?: firstRowFocus.requestFocus()
+        }
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
         TvTopNav(
-            tabs = MAIN_TABS,
-            selectedIndex = tab,
-            onSelect = onTabChange,
-            modifier = Modifier.padding(horizontal = TvSafe.Horizontal)
+            tabs = MainTab.entries.map { it.label },
+            selectedIndex = 0,
+            onSelect = { idx -> router.goMain(MainTab.entries[idx].screen) },
+            modifier = Modifier.padding(horizontal = TvSafe.Horizontal),
+            selectedFocusRequester = topNavFocus
         )
 
         when {
@@ -115,18 +151,20 @@ fun HomeScreen(
                 description = "TimeTv 是空壳影视客户端，所有内容由你配置的源提供。\n进入「设置 → 内容源订阅」添加 TVBox 配置地址或单个 API 地址即可开始观影。",
                 actionLabel = "去设置",
                 onAction = { router.goMain(Screen.Settings) },
-                actionFocus = actionFocus
+                actionFocus = actionFocus,
+                actionUpFocus = topNavFocus
             )
-            loading -> TvLoading("正在加载「${MAIN_TABS[tab]}」…")
+            loading -> TvLoading("正在加载内容…")
             error != null -> TvStateBox(
                 title = "加载失败",
                 description = error.orEmpty(),
                 actionLabel = "重试",
                 onAction = { reload++ },
-                actionFocus = actionFocus
+                actionFocus = actionFocus,
+                actionUpFocus = topNavFocus
             )
             data != null -> {
-                val d = data!!
+                val loaded = data!!
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -135,49 +173,70 @@ fun HomeScreen(
                         .focusRequester(contentFocus)
                         .padding(bottom = TvSafe.Bottom)
                 ) {
-                    if (d.hero.isNotEmpty()) {
+                    if (loaded.hero.isNotEmpty()) {
                         TvHeroCarousel(
-                            items = d.hero,
+                            items = loaded.hero,
                             onSelect = { item ->
                                 contentFocus.saveFocusedChild()
                                 router.push(Screen.Detail(item))
                             },
-                            heroFocus = heroFocus
+                            heroFocus = heroFocus,
+                            onFocused = { lastFocusedKey = "hero" },
+                            navUpFocus = topNavFocus
                         )
-                        Spacer(Modifier.height(16.dp))
+                        Spacer(Modifier.height(14.dp))
                     }
-                    if (d.rows.isEmpty()) {
+                    if (loaded.rows.isEmpty()) {
                         TvStateBox(
                             title = "暂无内容",
                             description = "当前内容源未返回可展示的影片，可尝试切换站点或刷新订阅。",
                             actionLabel = "去设置",
-                            onAction = { router.push(Screen.Settings) }
+                            onAction = { router.push(Screen.Settings) },
+                            actionUpFocus = topNavFocus
                         )
                     } else {
-                        d.rows.forEachIndexed { index, row ->
+                        loaded.rows.forEachIndexed { index, row ->
                             TvMediaRow(
                                 row = row,
                                 onItemClick = { item ->
                                     contentFocus.saveFocusedChild()
                                     router.push(Screen.Detail(item))
                                 },
-                                firstItemFocus = if (index == 0 && d.hero.isEmpty()) firstRowFocus else null
+                                firstItemFocus = if (index == 0 && loaded.hero.isEmpty()) firstRowFocus else null,
+                                posterOnly = true,
+                                borderless = true,
+                                preferSourcePoster = true,
+                                focusKeyOf = { itemIndex, item ->
+                                    rowFocusKey(index, row.title, "${item.key}:$itemIndex")
+                                },
+                                focusRequesters = rowFocusRequesters,
+                                onFocusKeyChanged = { lastFocusedKey = it }
                             )
                             Spacer(Modifier.height(TvSafe.RowGap))
                         }
                     }
-                    Text(
-                        text = "当前站点：${site.name} · 所有内容来自你配置的订阅源",
-                        fontSize = 12.sp,
-                        color = TvColors.TextMuted,
-                        modifier = Modifier.padding(start = TvSafe.Horizontal, top = 12.dp)
-                    )
-                    Box(Modifier.fillMaxWidth().height(20.dp))
+                    Box(Modifier.fillMaxWidth().height(10.dp))
                 }
             }
         }
     }
 }
+
+/** TMDB 异步补图完成时，只替换对应的首页卡片，避免覆盖新加载的站源数据 */
+private fun HomeData.replaceTmdbItem(updated: MediaItem): HomeData {
+    fun replace(list: List<MediaItem>): List<MediaItem> = list.map { item ->
+        if (item.siteKey == updated.siteKey && item.vodId == updated.vodId && item.key == updated.key) {
+            updated
+        } else item
+    }
+    return copy(
+        hero = replace(hero),
+        rows = rows.map { row: MediaRow -> row.copy(items = replace(row.items)) }
+    )
+}
+
+private fun rowFocusKey(rowIndex: Int, rowTitle: String, itemToken: String): String =
+    "$rowIndex|$rowTitle|$itemToken"
 
 fun friendlyLoadError(e: Exception): String = when {
     e.message?.contains("HTTP_401", true) == true -> "TMDB API Key 无效，请在设置中重新填写"

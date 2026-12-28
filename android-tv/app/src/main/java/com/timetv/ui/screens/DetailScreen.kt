@@ -4,7 +4,6 @@ package com.timetv.ui.screens
 
 import android.content.Intent
 import android.net.Uri
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
@@ -60,6 +59,7 @@ import androidx.tv.material3.Text
 import coil.compose.AsyncImage
 import com.timetv.R
 import com.timetv.data.EpisodeInfo
+import com.timetv.data.ImageResolver
 import com.timetv.data.MediaDetail
 import com.timetv.data.MediaItem
 import com.timetv.data.MediaRow
@@ -76,6 +76,7 @@ import com.timetv.ui.TvColors
 import com.timetv.ui.TvFocus
 import com.timetv.ui.TvLoading
 import com.timetv.ui.TvMediaRow
+import com.timetv.ui.TvRemoteImage
 import com.timetv.ui.TvSafe
 import com.timetv.ui.TvStateBox
 
@@ -101,12 +102,15 @@ fun DetailScreen(router: AppRouter, item: MediaItem) {
         if (site != null && item.vodId.isNotBlank()) {
             SourceRepository.loadDetail(site, item.vodId, fallback = item,
                 onSuccess = { vod ->
+                    // 先立刻展示站源详情（含海报/选集），TMDB 增强完成后再原位升级图片与元数据，
+                    // 不让 TMDB 网络队列阻塞用户进入详情。
+                    detail = vod.toMediaDetail()
                     if (SettingsStore.hasApiKey()) {
                         enhanceWithTmdb(vod,
                             onDone = { detail = it },
-                            onError = { detail = vod.toMediaDetail() }
+                            onError = {}
                         )
-                    } else detail = vod.toMediaDetail()
+                    }
                 },
                 onError = { e -> error = friendlyLoadError(e) }
             )
@@ -121,7 +125,7 @@ fun DetailScreen(router: AppRouter, item: MediaItem) {
     }
 
     val d = detail
-    LaunchedEffect(d) {
+    LaunchedEffect(d?.item?.key, error) {
         if (d != null) runCatching { playFocus.requestFocus() }
         else runCatching { backFocus.requestFocus() }
     }
@@ -149,8 +153,12 @@ fun DetailScreen(router: AppRouter, item: MediaItem) {
         else -> {
             val detailData = d!!
             val firstEpisode = detailData.playGroups.firstOrNull()?.episodes?.firstOrNull()
-            val backdrop = TmdbRepository.backdropUrl(detailData.item.backdropPath ?: detailData.item.posterPath, high = true)
-            val poster = TmdbRepository.posterUrl(detailData.item.posterPath)
+            val backdropChoice = ImageResolver.backdrop(detailData.item, SettingsStore.hasApiKey())
+            val backdrop = TmdbRepository.backdropUrl(backdropChoice.primary, high = true)
+            val fallbackBackdrop = TmdbRepository.backdropUrl(backdropChoice.fallback, high = true)
+            val posterChoice = ImageResolver.poster(detailData.item, SettingsStore.hasApiKey())
+            val poster = TmdbRepository.posterUrl(posterChoice.primary)
+            val fallbackPoster = TmdbRepository.posterUrl(posterChoice.fallback)
 
             Column(
                 modifier = Modifier
@@ -158,29 +166,18 @@ fun DetailScreen(router: AppRouter, item: MediaItem) {
                     .verticalScroll(rememberScrollState())
                     .background(TvColors.Bg)
             ) {
-                // Hero 区：返回按钮 + 播放/片单操作 + 标题元信息，构成清晰的纵向焦点路径
+                // Hero 区：返回按钮 + 播放/收藏操作 + 标题元信息，构成清晰的纵向焦点路径
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(420.dp)
                 ) {
-                    if (backdrop != null) {
-                        AsyncImage(
-                            model = backdrop,
-                            contentDescription = detailData.item.title,
-                            placeholder = painterResource(R.drawable.placeholder_poster),
-                            error = painterResource(R.drawable.placeholder_poster),
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    } else {
-                        Image(
-                            painter = painterResource(R.drawable.placeholder_poster),
-                            contentDescription = detailData.item.title,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
+                    TvRemoteImage(
+                        primaryUrl = backdrop,
+                        fallbackUrl = fallbackBackdrop,
+                        contentDescription = detailData.item.title,
+                        modifier = Modifier.fillMaxSize()
+                    )
                     Box(
                         Modifier
                             .fillMaxSize()
@@ -200,21 +197,17 @@ fun DetailScreen(router: AppRouter, item: MediaItem) {
                             )
                     )
 
-                    if (poster != null) {
-                        AsyncImage(
-                            model = poster,
-                            contentDescription = detailData.item.title,
-                            placeholder = painterResource(R.drawable.placeholder_poster),
-                            error = painterResource(R.drawable.placeholder_poster),
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .align(Alignment.CenterEnd)
-                                .padding(end = TvSafe.Horizontal, bottom = 28.dp)
-                                .width(196.dp)
-                                .height(292.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                        )
-                    }
+                    TvRemoteImage(
+                        primaryUrl = poster,
+                        fallbackUrl = fallbackPoster,
+                        contentDescription = detailData.item.title,
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .padding(end = TvSafe.Horizontal, bottom = 28.dp)
+                            .width(196.dp)
+                            .height(292.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                    )
 
                     Column(
                         modifier = Modifier
@@ -271,7 +264,12 @@ fun DetailScreen(router: AppRouter, item: MediaItem) {
                                 text = "▶  播放",
                                 onClick = {
                                     if (firstEpisode != null) {
-                                        router.openPlayer(detailData.item, firstEpisode.name, firstEpisode.url)
+                                        router.openPlayer(
+                                            detailData.item,
+                                            firstEpisode.name,
+                                            firstEpisode.url,
+                                            line = detailData.playGroups.firstOrNull()?.name.orEmpty()
+                                        )
                                     } else {
                                         router.openPlayer(detailData.item, "", "")
                                     }
@@ -280,10 +278,10 @@ fun DetailScreen(router: AppRouter, item: MediaItem) {
                                 primary = true
                             )
                             TvButton(
-                                text = if (inWatchlist) "✓  已加入片单" else "＋  加入片单",
+                                text = if (inWatchlist) "✓  已加入收藏" else "＋  加入收藏",
                                 onClick = {
                                     inWatchlist = SettingsStore.toggleWatchlist(detailData.item)
-                                    router.toast(if (inWatchlist) "已加入我的片单" else "已从片单移除")
+                                    router.toast(if (inWatchlist) "已加入收藏" else "已从收藏移除")
                                 }
                             )
                             if (detailData.videos.isNotEmpty()) {
@@ -375,10 +373,11 @@ fun DetailScreen(router: AppRouter, item: MediaItem) {
                             Spacer(Modifier.height(12.dp))
                         }
                         val eps = groups.getOrNull(selectedGroup)?.episodes.orEmpty()
+                        val lineName = groups.getOrNull(selectedGroup)?.name.orEmpty()
                         TvChipRow(
                             items = eps.map { ep -> ep.name to ep.url },
                             onPick = { label, url ->
-                                router.openPlayer(detailData.item, label, url)
+                                router.openPlayer(detailData.item, label, url, line = lineName)
                             }
                         )
                         Spacer(Modifier.height(TvSafe.RowGap))
@@ -534,7 +533,7 @@ private fun enhanceWithTmdb(
 ) {
     TmdbRepository.search(vod.item.title,
         onSuccess = { found ->
-            val match = found.firstOrNull()
+            val match = TmdbRepository.bestMatch(vod.item, found)
             if (match == null) {
                 onDone(vod.toMediaDetail())
                 return@search
@@ -544,8 +543,12 @@ private fun enhanceWithTmdb(
                     onDone(
                         MediaDetail(
                             item = vod.item.copy(
-                                posterPath = vod.item.posterPath ?: tmdb.item.posterPath,
-                                backdropPath = vod.item.backdropPath ?: tmdb.item.backdropPath,
+                                overview = vod.item.overview.ifBlank { tmdb.item.overview },
+                                posterPath = vod.item.posterPath,
+                                backdropPath = vod.item.backdropPath,
+                                tmdbPosterPath = tmdb.item.posterPath,
+                                tmdbBackdropPath = tmdb.item.backdropPath ?: tmdb.item.posterPath,
+                                releaseDate = vod.item.releaseDate.ifBlank { tmdb.item.releaseDate },
                                 voteAverage = if (vod.item.voteAverage > 0) vod.item.voteAverage
                                 else tmdb.item.voteAverage
                             ),

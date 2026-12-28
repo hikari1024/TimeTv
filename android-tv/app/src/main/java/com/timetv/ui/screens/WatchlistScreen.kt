@@ -26,20 +26,21 @@ import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
 import com.timetv.data.SettingsStore
 import com.timetv.ui.AppRouter
+import com.timetv.ui.MainTab
 import com.timetv.ui.Screen
 import com.timetv.ui.TvColors
 import com.timetv.ui.TvPosterCard
 import com.timetv.ui.TvSafe
 import com.timetv.ui.TvStateBox
 import com.timetv.ui.TvTopNav
-
-private val MAIN_TABS = listOf("首页", "电影", "剧集", "搜索", "我的片单", "设置")
+import com.timetv.ui.navUpOnPreview
 
 @Composable
 fun WatchlistScreen(router: AppRouter) {
     var items by remember { mutableStateOf(SettingsStore.watchlist()) }
     val gridFocus = remember { FocusRequester() }
     val actionFocus = remember { FocusRequester() }
+    val topNavFocus = remember { FocusRequester() }
 
     LaunchedEffect(router.stack.size) {
         items = SettingsStore.watchlist()
@@ -50,22 +51,14 @@ fun WatchlistScreen(router: AppRouter) {
 
     Column(modifier = Modifier.fillMaxSize()) {
         TvTopNav(
-            tabs = MAIN_TABS,
+            tabs = MainTab.entries.map { it.label },
             selectedIndex = 4,
-            onSelect = { idx ->
-                val target = when (idx) {
-                    1 -> Screen.Movies
-                    2 -> Screen.Tv
-                    3 -> Screen.Search
-                    5 -> Screen.Settings
-                    else -> Screen.Home
-                }
-                router.goMain(target)
-            },
-            modifier = Modifier.padding(horizontal = TvSafe.Horizontal)
+            onSelect = { idx -> router.goMain(MainTab.entries[idx].screen) },
+            modifier = Modifier.padding(horizontal = TvSafe.Horizontal),
+            selectedFocusRequester = topNavFocus
         )
         Text(
-            text = "我的片单",
+            text = "收藏",
             fontSize = 30.sp,
             fontWeight = androidx.compose.ui.text.font.FontWeight.Black,
             color = TvColors.TextPrimary,
@@ -75,11 +68,12 @@ fun WatchlistScreen(router: AppRouter) {
 
         if (items.isEmpty()) {
             TvStateBox(
-                title = "片单还是空的",
-                description = "在影片详情页按 OK 选中「加入片单」，之后可以随时从这里继续观看。",
+                title = "收藏夹还是空的",
+                description = "在影片详情页按 OK 选中「加入收藏」，之后可以随时从这里继续观看。",
                 actionLabel = "去首页逛逛",
                 onAction = { router.goMain(Screen.Home) },
-                actionFocus = actionFocus
+                actionFocus = actionFocus,
+                actionUpFocus = topNavFocus
             )
         } else {
             LazyVerticalGrid(
@@ -100,7 +94,9 @@ fun WatchlistScreen(router: AppRouter) {
                     TvPosterCard(
                         item = item,
                         onClick = { router.push(Screen.Detail(item)) },
-                        modifier = if (index == 0) Modifier.focusRequester(gridFocus) else Modifier
+                        modifier = if (index == 0) {
+                            Modifier.focusRequester(gridFocus).navUpOnPreview(topNavFocus)
+                        } else Modifier
                     )
                 }
             }

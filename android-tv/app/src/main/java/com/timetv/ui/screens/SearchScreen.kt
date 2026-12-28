@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -28,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
@@ -49,6 +51,7 @@ import com.timetv.data.MediaRow
 import com.timetv.data.SourceRepository
 import com.timetv.data.SourceStore
 import com.timetv.ui.AppRouter
+import com.timetv.ui.MainTab
 import com.timetv.ui.Screen
 import com.timetv.ui.TvButton
 import com.timetv.ui.TvColors
@@ -59,8 +62,6 @@ import com.timetv.ui.TvPosterCard
 import com.timetv.ui.TvSafe
 import com.timetv.ui.TvStateBox
 import com.timetv.ui.TvTopNav
-
-private val MAIN_TABS = listOf("首页", "电影", "剧集", "搜索", "我的片单", "设置")
 
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
@@ -74,10 +75,12 @@ fun SearchScreen(router: AppRouter) {
     var searched by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var inputFocused by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf(false) }
 
     val inputFocus = remember { FocusRequester() }
     val submitFocus = remember { FocusRequester() }
     val resultsFocus = remember { FocusRequester() }
+    val topNavFocus = remember { FocusRequester() }
 
     fun hideIme() {
         runCatching {
@@ -127,19 +130,11 @@ fun SearchScreen(router: AppRouter) {
 
     Column(modifier = Modifier.fillMaxSize()) {
         TvTopNav(
-            tabs = MAIN_TABS,
-            selectedIndex = 3,
-            onSelect = { idx ->
-                val target = when (idx) {
-                    1 -> Screen.Movies
-                    2 -> Screen.Tv
-                    4 -> Screen.Watchlist
-                    5 -> Screen.Settings
-                    else -> Screen.Home
-                }
-                router.goMain(target)
-            },
-            modifier = Modifier.padding(horizontal = TvSafe.Horizontal)
+            tabs = MainTab.entries.map { it.label },
+            selectedIndex = 2,
+            onSelect = { idx -> router.goMain(MainTab.entries[idx].screen) },
+            modifier = Modifier.padding(horizontal = TvSafe.Horizontal),
+            selectedFocusRequester = topNavFocus
         )
 
         Column(
@@ -157,14 +152,22 @@ fun SearchScreen(router: AppRouter) {
                     value = keyword,
                     onValueChange = { keyword = it },
                     singleLine = true,
+                    // 只读获焦不会弹出输入法；按 OK 才切换为可编辑并唤起 IME。
+                    readOnly = !editing,
                     textStyle = TextStyle(fontSize = 19.sp, color = TvColors.TextPrimary),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = {
+                        editing = false
+                        hideIme()
+                        submit(keyword)
+                    }),
                     modifier = Modifier
                         .weight(1f)
                         .height(54.dp)
                         .focusRequester(inputFocus)
                         .onFocusChanged { state ->
                             inputFocused = state.isFocused
+                            if (!state.isFocused) editing = false
                             // 获焦不立即弹输入法，避免 TV IME 抢占方向键与返回键；按 OK 才唤起
                         }
                         // 在 BasicTextField/IME 之前截获，保证方向键可移出输入框
@@ -172,13 +175,27 @@ fun SearchScreen(router: AppRouter) {
                             if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                             when (ev.key) {
                                 Key.Enter, Key.DirectionCenter -> {
-                                    if (keyword.isNotBlank()) submit(keyword)
-                                    else showIme()
+                                    if (!editing) {
+                                        editing = true
+                                        view.postDelayed({ if (editing) showIme() }, 80)
+                                    } else if (keyword.isNotBlank()) {
+                                        editing = false
+                                        submit(keyword)
+                                    } else {
+                                        showIme()
+                                    }
                                     true
                                 }
                                 Key.DirectionDown -> {
+                                    editing = false
                                     hideIme()
                                     submitFocus.requestFocus()
+                                    true
+                                }
+                                Key.DirectionUp -> {
+                                    editing = false
+                                    hideIme()
+                                    topNavFocus.requestFocus()
                                     true
                                 }
                                 else -> false
@@ -195,7 +212,7 @@ fun SearchScreen(router: AppRouter) {
                         Box(Modifier.fillMaxWidth()) {
                             if (keyword.isEmpty()) {
                                 Text(
-                                    "聚焦后唤起输入法，输入影片名称，按 OK 搜索",
+                                    "按 OK 唤起输入法，输入影片名称后搜索",
                                     fontSize = 16.sp,
                                     color = TvColors.TextMuted,
                                     modifier = Modifier.align(Alignment.CenterStart)
@@ -208,7 +225,9 @@ fun SearchScreen(router: AppRouter) {
                 TvButton(
                     text = "搜索",
                     onClick = { submit(keyword) },
-                    modifier = Modifier.focusRequester(submitFocus),
+                    modifier = Modifier
+                        .focusRequester(submitFocus)
+                        .focusProperties { up = inputFocus },
                     primary = true
                 )
                 TvButton(
@@ -219,12 +238,13 @@ fun SearchScreen(router: AppRouter) {
                         searched = false
                         hideIme()
                         runCatching { inputFocus.requestFocus() }
-                    }
+                    },
+                    modifier = Modifier.focusProperties { up = inputFocus }
                 )
             }
             Spacer(Modifier.height(8.dp))
             Text(
-                text = "OK 唤起输入法 / 提交搜索 · ↓ 移到按钮与结果",
+                text = "OK 输入 / 提交搜索 · 返回键收起输入法 · ↓ 移到按钮与结果",
                 fontSize = 12.sp,
                 color = TvColors.TextMuted
             )
@@ -236,13 +256,15 @@ fun SearchScreen(router: AppRouter) {
                 title = "搜索失败",
                 description = error.orEmpty(),
                 actionLabel = "重试",
-                onAction = { submit(keyword) }
+                onAction = { submit(keyword) },
+                actionUpFocus = topNavFocus
             )
             searched && results.isEmpty() -> TvStateBox(
                 title = "没有找到相关内容",
                 description = "换个关键词试试，或检查当前内容源是否支持搜索。",
                 actionLabel = "返回首页",
-                onAction = { router.goMain(Screen.Home) }
+                onAction = { router.goMain(Screen.Home) },
+                actionUpFocus = topNavFocus
             )
             searched -> TvMediaRow(
                 row = MediaRow("搜索结果 · ${results.size}", results),
@@ -268,7 +290,10 @@ fun SearchScreen(router: AppRouter) {
                     horizontalArrangement = Arrangement.spacedBy(TvSafe.CardGap)
                 ) {
                     items(suggestions) { item ->
-                        TvPosterCard(item = item, onClick = { router.push(Screen.Detail(item)) })
+                        TvPosterCard(
+                            item = item,
+                            onClick = { router.push(Screen.Detail(item)) }
+                        )
                     }
                 }
             }
@@ -276,7 +301,8 @@ fun SearchScreen(router: AppRouter) {
                 title = "搜索",
                 description = "先在「设置 → 内容源订阅」配置内容源，即可搜索影片。",
                 actionLabel = "去设置",
-                onAction = { router.push(Screen.Settings) }
+                onAction = { router.push(Screen.Settings) },
+                actionUpFocus = topNavFocus
             )
         }
     }

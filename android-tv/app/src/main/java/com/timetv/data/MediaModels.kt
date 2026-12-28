@@ -15,7 +15,10 @@ data class MediaItem(
     /** 空壳源模式：来自哪个站点、站点内的影片 ID、当前备注 */
     val siteKey: String = "",
     val vodId: String = "",
-    val remarks: String = ""
+    val remarks: String = "",
+    /** TMDB 增强结果单独保存，站源图片始终保留作为断网/图片线路不可达时的回退 */
+    val tmdbPosterPath: String? = null,
+    val tmdbBackdropPath: String? = null
 ) {
     val key: String get() = "$mediaType:$id"
     val year: String get() = releaseDate.take(4)

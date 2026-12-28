@@ -14,7 +14,7 @@ import java.security.MessageDigest
 import java.util.zip.ZipInputStream
 
 /**
- * catvod / FongMi TV 生态的 dex spider 运行时（实验性，默认关闭）。
+ * catvod / FongMi TV 生态的 dex spider 运行时（随 APK 内置，加载源时自动使用）。
  *
  * 背景：用户订阅里的 sites 全部是 type=3，api 形如 `csp_XxxGuard`，其逻辑来自订阅根的
  * `spider` 字段——一个伪装成 jpg 的 zip 包，内含 classes.dex 与 assets/wexguard_v7.so（32 位）。
@@ -22,9 +22,8 @@ import java.util.zip.ZipInputStream
  * 调用 `Init.init(application)`，即可通过 `Init.getSpider(name)` 拿到标准 spider 实例，
  * 再反射调用 homeContent / categoryContent / detailContent / searchContent / playerContent。
  *
- * 安全说明：这本质是**加载并执行订阅方下发的 dex 与 native so**，属于任意代码执行。
- * 因此：默认关闭、必须用户在设置里显式开启、下载包按订阅给出的 md5 严格校验，
- * 且在设置页明确展示风险。不校验签名，只校验订阅自带的 md5。
+ * 安全说明：这本质是加载并执行用户配置的订阅所指向的 dex / native so。下载包会按
+ * 订阅给出的 md5 严格校验，不校验发布者签名，只校验订阅自带的 md5。
  */
 object SpiderRuntime {
     private const val TAG = "TimeTvSpider"
@@ -176,7 +175,7 @@ object SpiderRuntime {
     /** 取得某个站点对应的 spider 实例（catvod Spider 子类） */
     @Synchronized
     fun spider(site: SourceSite): Any {
-        ensure(site.spider)
+        ensure(site.effectiveDexSpec)
         val init = initClass ?: throw IllegalStateException("spider 宿主未就绪")
         val getSpider = init.getMethod("getSpider", String::class.java)
         val names = listOfNotNull(

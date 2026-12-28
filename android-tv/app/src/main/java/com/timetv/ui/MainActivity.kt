@@ -5,6 +5,8 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableIntStateOf
@@ -13,12 +15,16 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import com.timetv.data.MediaItem
+import com.timetv.data.ScriptRuntime
 import com.timetv.data.SettingsStore
 import com.timetv.data.SourceRepository
 import com.timetv.data.SourceStore
 import com.timetv.ui.screens.DetailScreen
+import com.timetv.ui.screens.HistoryScreen
 import com.timetv.ui.screens.HomeScreen
+import com.timetv.ui.screens.LiveScreen
 import com.timetv.ui.screens.PlayerScreen
 import com.timetv.ui.screens.SearchScreen
 import com.timetv.ui.screens.SettingsScreen
@@ -27,13 +33,23 @@ import com.timetv.ui.screens.WatchlistScreen
 /** 应用内路由栈：单 Activity 让焦点恢复、返回键与弹窗行为完全统一 */
 sealed interface Screen {
     data object Home : Screen
-    data object Movies : Screen
-    data object Tv : Screen
+    data object Live : Screen
     data object Search : Screen
+    data object History : Screen
     data object Watchlist : Screen
     data object Settings : Screen
     data class Detail(val item: MediaItem) : Screen
     data class Player(val item: MediaItem, val title: String, val playUrl: String) : Screen
+}
+
+/** 顶部六项主导航；顺序即遥控器左右切换顺序 */
+enum class MainTab(val label: String, val screen: Screen) {
+    HOME("首页", Screen.Home),
+    LIVE("直播", Screen.Live),
+    SEARCH("搜索", Screen.Search),
+    HISTORY("历史", Screen.History),
+    WATCHLIST("收藏", Screen.Watchlist),
+    SETTINGS("设置", Screen.Settings)
 }
 
 class AppRouter(
@@ -57,7 +73,11 @@ class AppRouter(
         stack.add(screen)
     }
 
-    fun notifySourcesChanged() = onSourcesChanged()
+    fun notifySourcesChanged() {
+        // 订阅刷新后重建脚本会话，确保同一地址的新脚本也会被重新加载。
+        ScriptRuntime.closeAll()
+        onSourcesChanged()
+    }
 
     fun notifyKeyChanged() = onKeyChanged()
 
@@ -70,26 +90,76 @@ class AppRouter(
         if (uri.isNullOrBlank() || !uri.startsWith("http", true)) return
         goMain(Screen.Settings)
         SourceRepository.fetchSubscription(uri,
-            onSuccess = { sites ->
+            onSuccess = { content ->
                 SourceStore.addSubscription(uri)
-                SourceStore.replaceSites(uri, sites)
+                SourceStore.replaceSites(uri, content.sites)
+                SourceStore.replaceLives(uri, content.lives)
                 notifySourcesChanged()
-                val usable = sites.count { it.supported }
-                toast(if (usable > 0) "已导入 $usable 个可加载站点 / 共 ${sites.size} 个"
-                else "已导入 ${sites.size} 个脚本类站点，请在「设置 → 脚本运行时」开启后再加载")
+                val usable = content.sites.count { it.supported }
+                val scripts = content.sites.count { it.usesScript }
+                val message = buildString {
+                    append("已导入 $usable 个可加载站点 / 共 ${content.sites.size} 个")
+                    if (scripts > 0) append("，其中 $scripts 个脚本源由内置运行时直接加载")
+                    if (content.lives.isNotEmpty()) append("，直播列表 ${content.lives.size} 个")
+                }
+                toast(message)
             },
             onError = { e -> toast("订阅导入失败：${e.message}") }
         )
     }
 
-    /** 当源返回播放地址失败时，回落到用户配置的播放源模板 */
-    fun openPlayer(item: MediaItem, episodeTitle: String, url: String) {
+    private fun isDirectPlayable(url: String): Boolean =
+        url.startsWith("http://", true) || url.startsWith("https://", true) ||
+            url.startsWith("rtmp://", true) || url.startsWith("rtsp://", true)
+
+    private fun startPlayer(item: MediaItem, title: String, url: String, recordHistory: Boolean) {
+        if (url.isBlank()) {
+            toast("该内容没有可用播放地址，请检查内容源或设置播放源模板")
+            return
+        }
+        if (recordHistory) SettingsStore.addHistory(item, title, url)
+        push(Screen.Player(item, title.ifBlank { item.title }, url))
+    }
+
+    /**
+     * 打开点播：脚本类源先让 playerContent 把选集 ID 解析成真实地址；
+     * 解析失败但选集值本身已是直链时继续尝试直链。CMS 源直接播放。
+     */
+    fun openPlayer(
+        item: MediaItem,
+        episodeTitle: String,
+        url: String,
+        line: String = "",
+        recordHistory: Boolean = true
+    ) {
+        val title = episodeTitle.ifBlank { item.title }
+        val site = SourceStore.site(item.siteKey)
+        if (site != null && site.scriptKind != com.timetv.data.ScriptKind.NONE && url.isNotBlank()) {
+            toast("正在解析播放地址…")
+            SourceRepository.resolvePlay(site, line, url,
+                onSuccess = { resolved -> startPlayer(item, title, resolved, recordHistory) },
+                onError = { error ->
+                    if (isDirectPlayable(url)) startPlayer(item, title, url, recordHistory)
+                    else toast("播放地址解析失败：${error.message ?: "未知错误"}")
+                }
+            )
+            return
+        }
         val finalUrl = url.ifBlank { buildTemplateUrl(item) }
         if (finalUrl.isBlank()) {
             toast("该内容没有可用播放地址，请检查内容源或设置播放源模板")
             return
         }
-        push(Screen.Player(item, episodeTitle.ifBlank { item.title }, finalUrl))
+        startPlayer(item, title, finalUrl, recordHistory)
+    }
+
+    /** 直播走直链播放，不计入点播历史 */
+    fun openLivePlayer(title: String, url: String) {
+        if (!isDirectPlayable(url)) {
+            toast("该直播频道地址暂不支持")
+            return
+        }
+        startPlayer(MediaItem(id = 0, mediaType = "live", title = title), title, url, recordHistory = false)
     }
 
     private fun buildTemplateUrl(item: MediaItem): String {
@@ -132,33 +202,27 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                when (val screen = router.current) {
-                    Screen.Home, Screen.Movies, Screen.Tv -> HomeScreen(
-                        router = router,
-                        sourcesVersion = sourcesVersion,
-                        keysVersion = keysVersion,
-                        tab = when (screen) {
-                            Screen.Movies -> 1
-                            Screen.Tv -> 2
-                            else -> 0
-                        },
-                        onTabChange = { idx ->
-                            val target = when (idx) {
-                                1 -> Screen.Movies
-                                2 -> Screen.Tv
-                                3 -> Screen.Search
-                                4 -> Screen.Watchlist
-                                5 -> Screen.Settings
-                                else -> Screen.Home
-                            }
-                            router.goMain(target)
-                        }
-                    )
-                    Screen.Search -> SearchScreen(router = router)
-                    Screen.Watchlist -> WatchlistScreen(router = router)
-                    Screen.Settings -> SettingsScreen(router = router, sourcesVersion = sourcesVersion)
-                    is Screen.Detail -> DetailScreen(router = router, item = screen.item)
-                    is Screen.Player -> PlayerScreen(router = router, state = screen)
+                Box(modifier = Modifier.fillMaxSize()) {
+                    // 从首页打开详情/播放器时保留首页组合树：网络数据、横向滚动和卡片焦点都不会被销毁。
+                    // 顶层详情/播放器是不透明全屏页面，返回时 HomeScreen 的 restoreFocusedChild 可直接生效。
+                    val keepHome = router.stack.firstOrNull() == Screen.Home
+                    if (keepHome) {
+                        HomeScreen(
+                            router = router,
+                            sourcesVersion = sourcesVersion,
+                            keysVersion = keysVersion
+                        )
+                    }
+                    when (val screen = router.current) {
+                        Screen.Home -> Unit
+                        Screen.Live -> LiveScreen(router = router)
+                        Screen.Search -> SearchScreen(router = router)
+                        Screen.History -> HistoryScreen(router = router)
+                        Screen.Watchlist -> WatchlistScreen(router = router)
+                        Screen.Settings -> SettingsScreen(router = router, sourcesVersion = sourcesVersion)
+                        is Screen.Detail -> DetailScreen(router = router, item = screen.item)
+                        is Screen.Player -> PlayerScreen(router = router, state = screen)
+                    }
                 }
             }
         }

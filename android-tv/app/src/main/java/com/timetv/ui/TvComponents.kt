@@ -85,10 +85,25 @@ import androidx.tv.material3.TabRow
 import androidx.tv.material3.Text
 import coil.compose.AsyncImage
 import com.timetv.R
+import com.timetv.data.ImageResolver
 import com.timetv.data.MediaItem
 import com.timetv.data.MediaRow
 import com.timetv.data.SettingsStore
 import com.timetv.data.TmdbRepository
+
+/**
+ * 页面最上方的可聚焦控件使用：按上键时不去按几何位置找最近的导航项，
+ * 而是直接跳到当前选中的 Tab。
+ */
+fun Modifier.navUpOnPreview(navUpFocus: FocusRequester?): Modifier {
+    if (navUpFocus == null) return this
+    return this.onPreviewKeyEvent { ev ->
+        if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionUp) {
+            runCatching { navUpFocus.requestFocus() }
+            true
+        } else false
+    }
+}
 
 // ---------------------------------------------------------------------------
 // 通用 TV 交互原语：所有可交互元素一律使用 tv-material3 组件 + TvFocus 统一焦点态
@@ -171,8 +186,8 @@ fun TvCard(
  * `colorScheme.onSurface`（近白）铺满选中项，与我们的白色文字叠加成「白底白字」；
  * 且 TabRow 的左右焦点搜索依赖 horizontalScroll/selectableGroup，在部分盒子上会断链。
  *
- * 这里改为自绘 Row，显式声明 left/right 焦点映射，并沿用 TvFocus 的统一聚焦规范：
- * 3dp 白描边 + 深色抬升容器 + 白字，OK 才切页（左右键只移动焦点）。
+ * 这里改为自绘 Row，显式声明 left/right 焦点映射：聚焦只抬升容器并提亮文字，
+ * 选中项用红色文字标识，不再绘制外框；OK 才切页（左右键只移动焦点）。
  */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
@@ -180,9 +195,18 @@ fun TvTopNav(
     tabs: List<String>,
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    selectedFocusRequester: FocusRequester? = null
 ) {
-    val requesters = remember(tabs.size) { List(tabs.size) { FocusRequester() } }
+    val requesters = remember(tabs.size, selectedIndex, selectedFocusRequester) {
+        List(tabs.size) { index ->
+            if (index == selectedIndex && selectedFocusRequester != null) {
+                selectedFocusRequester
+            } else {
+                FocusRequester()
+            }
+        }
+    }
     Row(
         modifier = modifier.fillMaxWidth().height(TvSafe.NavHeight),
         verticalAlignment = Alignment.CenterVertically
@@ -223,18 +247,8 @@ fun TvTopNav(
                         .background(
                             when {
                                 focused -> TvColors.Surface2
-                                selected -> TvColors.Accent.copy(alpha = 0.20f)
                                 else -> Color.Transparent
                             }
-                        )
-                        .border(
-                            width = if (focused) TvFocus.FocusBorderWidth else TvFocus.IdleBorderWidth,
-                            color = when {
-                                focused -> TvColors.Focus
-                                selected -> TvColors.Accent
-                                else -> Color.Transparent
-                            },
-                            shape = TvFocus.SmallShape
                         )
                         .padding(horizontal = 20.dp, vertical = 10.dp),
                     contentAlignment = Alignment.Center
@@ -245,25 +259,58 @@ fun TvTopNav(
                         fontWeight = if (focused || selected) FontWeight.Bold else FontWeight.Medium,
                         color = when {
                             focused -> Color.White
-                            selected -> TvColors.TextPrimary
+                            selected -> TvColors.AccentSoft
                             else -> TvColors.TextSecondary
                         }
                     )
                 }
             }
         }
-        Text(
-            text = "← → 切换菜单 · OK 确认 · 返回键退出",
-            fontSize = 12.sp,
-            color = TvColors.TextMuted,
-            modifier = Modifier.padding(start = 16.dp)
-        )
     }
 }
 
 // ---------------------------------------------------------------------------
 // 海报卡片 / 横向行 / Hero 轮播
 // ---------------------------------------------------------------------------
+
+/**
+ * 带兜底的远程图片：主地址失败时自动切换到备用地址（例如 TMDB 图不可达时改走站源图），
+ * 两者都失败才显示占位图。
+ */
+@Composable
+fun TvRemoteImage(
+    primaryUrl: String?,
+    fallbackUrl: String? = null,
+    contentDescription: String,
+    modifier: Modifier = Modifier,
+    contentScale: ContentScale = ContentScale.Crop
+) {
+    var fallbackUsed by remember(primaryUrl, fallbackUrl) { mutableStateOf(false) }
+    val usingFallback = fallbackUsed || primaryUrl.isNullOrBlank()
+    val model = if (usingFallback) fallbackUrl else primaryUrl
+    if (model.isNullOrBlank()) {
+        Image(
+            painter = painterResource(R.drawable.placeholder_poster),
+            contentDescription = contentDescription,
+            contentScale = contentScale,
+            modifier = modifier
+        )
+    } else {
+        AsyncImage(
+            model = model,
+            contentDescription = contentDescription,
+            placeholder = painterResource(R.drawable.placeholder_poster),
+            error = painterResource(R.drawable.placeholder_poster),
+            contentScale = contentScale,
+            modifier = modifier,
+            onError = {
+                if (!usingFallback && !fallbackUrl.isNullOrBlank() && fallbackUrl != primaryUrl) {
+                    fallbackUsed = true
+                }
+            }
+        )
+    }
+}
 
 @Composable
 fun TvPosterCard(
@@ -272,99 +319,103 @@ fun TvPosterCard(
     modifier: Modifier = Modifier,
     width: Dp = 178.dp,
     showRank: Int? = null,
-    cardHeight: Dp = 254.dp
+    cardHeight: Dp = 254.dp,
+    showText: Boolean = true,
+    borderless: Boolean = false,
+    preferSourcePoster: Boolean = false
 ) {
-    val poster = TmdbRepository.posterUrl(item.posterPath)
+    val choice = ImageResolver.poster(
+        item = item,
+        tmdbEnabled = SettingsStore.hasApiKey(),
+        preferSource = preferSourcePoster
+    )
+    val poster = TmdbRepository.posterUrl(choice.primary)
+    val fallbackPoster = TmdbRepository.posterUrl(choice.fallback)
+    val cardShape = if (borderless) TvFocus.PosterShape else TvFocus.Shape
     TvCard(
         onClick = onClick,
-        modifier = modifier.width(width)
+        modifier = modifier.width(width),
+        shape = cardShape,
+        border = if (borderless) TvFocus.borderlessCardBorder() else TvFocus.cardBorder(),
+        scale = if (borderless) TvFocus.borderlessCardScale() else TvFocus.cardScale()
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(cardHeight)
-                .clip(TvFocus.Shape)
+                .clip(cardShape)
                 .background(TvColors.Surface2)
         ) {
-            if (poster != null) {
-                AsyncImage(
-                    model = poster,
-                    contentDescription = item.title,
-                    placeholder = painterResource(R.drawable.placeholder_poster),
-                    error = painterResource(R.drawable.placeholder_poster),
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                Image(
-                    painter = painterResource(R.drawable.placeholder_poster),
-                    contentDescription = item.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-            // 底部信息渐变，保证文字在任意海报上都可读
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.BottomCenter)
-                    .height(96.dp)
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(Color.Transparent, Color(0xDD0B0D12))
-                        )
-                    )
+            TvRemoteImage(
+                primaryUrl = poster,
+                fallbackUrl = fallbackPoster,
+                contentDescription = item.title,
+                modifier = Modifier.fillMaxSize()
             )
-            if (showRank != null) {
-                Text(
-                    text = showRank.toString(),
-                    fontSize = 28.sp,
-                    fontWeight = FontWeight.Black,
-                    color = TvColors.AccentSoft,
+            if (showText) {
+                // 底部信息渐变，保证文字在任意海报上都可读
+                Box(
                     modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(start = 12.dp, top = 6.dp)
+                        .fillMaxWidth()
+                        .align(Alignment.BottomCenter)
+                        .height(96.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Transparent, Color(0xDD07090D))
+                            )
+                        )
                 )
-            }
-            if (item.remarks.isNotBlank()) {
-                Text(
-                    text = item.remarks,
-                    fontSize = 11.sp,
-                    color = TvColors.Gold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(8.dp)
-                        .background(Color(0xAA0B0D12), TvFocus.SmallShape)
-                        .padding(horizontal = 7.dp, vertical = 3.dp)
-                )
-            }
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp)
-            ) {
-                Text(
-                    text = item.title,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = TvColors.TextPrimary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                val meta = buildList {
-                    if (item.year.isNotBlank()) add(item.year)
-                    if (item.voteAverage > 0) add("★ ${item.rating}")
-                }.joinToString(" · ")
-                if (meta.isNotBlank()) {
+                if (showRank != null) {
                     Text(
-                        text = meta,
-                        fontSize = 12.sp,
-                        color = TvColors.TextSecondary,
-                        maxLines = 1
+                        text = showRank.toString(),
+                        fontSize = 28.sp,
+                        fontWeight = FontWeight.Black,
+                        color = TvColors.AccentSoft,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(start = 12.dp, top = 6.dp)
                     )
+                }
+                if (item.remarks.isNotBlank()) {
+                    Text(
+                        text = item.remarks,
+                        fontSize = 11.sp,
+                        color = TvColors.Gold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(8.dp)
+                            .background(Color(0xAA07090D), TvFocus.SmallShape)
+                            .padding(horizontal = 7.dp, vertical = 3.dp)
+                    )
+                }
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                ) {
+                    Text(
+                        text = item.title,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = TvColors.TextPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    val meta = buildList {
+                        if (item.year.isNotBlank()) add(item.year)
+                        if (item.voteAverage > 0) add("★ ${item.rating}")
+                    }.joinToString(" · ")
+                    if (meta.isNotBlank()) {
+                        Text(
+                            text = meta,
+                            fontSize = 12.sp,
+                            color = TvColors.TextSecondary,
+                            maxLines = 1
+                        )
+                    }
                 }
             }
         }
@@ -382,7 +433,14 @@ fun TvMediaRow(
     modifier: Modifier = Modifier,
     firstItemFocus: FocusRequester? = null,
     cardWidth: Dp = 178.dp,
-    cardHeight: Dp = 254.dp
+    cardHeight: Dp = 254.dp,
+    posterOnly: Boolean = false,
+    borderless: Boolean = false,
+    preferSourcePoster: Boolean = false,
+    focusKeyOf: ((Int, MediaItem) -> String)? = null,
+    focusRequesters: MutableMap<String, FocusRequester>? = null,
+    onFocusKeyChanged: ((String) -> Unit)? = null,
+    firstItemNavUpFocus: FocusRequester? = null
 ) {
     Column(modifier = modifier.fillMaxWidth()) {
         Text(
@@ -405,15 +463,39 @@ fun TvMediaRow(
             horizontalArrangement = Arrangement.spacedBy(TvSafe.CardGap)
         ) {
             itemsIndexed(row.items) { index, item ->
+                val cardFocusKey = focusKeyOf?.invoke(index, item)
+                val keyRequester = if (cardFocusKey != null) {
+                    focusRequesters?.getOrPut(cardFocusKey) { FocusRequester() }
+                } else null
                 TvPosterCard(
                     item = item,
                     onClick = { onItemClick(item) },
                     showRank = if (row.ranked) index + 1 else null,
                     width = cardWidth,
                     cardHeight = cardHeight,
-                    modifier = if (index == 0 && firstItemFocus != null) {
-                        Modifier.focusRequester(firstItemFocus)
-                    } else Modifier
+                    showText = !posterOnly,
+                    borderless = borderless,
+                    preferSourcePoster = preferSourcePoster,
+                    modifier = Modifier
+                        .then(
+                            if (keyRequester != null) {
+                                Modifier
+                                    .focusRequester(keyRequester)
+                                    .onFocusChanged { state ->
+                                        if (state.isFocused && cardFocusKey != null) {
+                                            onFocusKeyChanged?.invoke(cardFocusKey)
+                                        }
+                                    }
+                            } else Modifier
+                        )
+                        .then(
+                            if (index == 0 && firstItemFocus != null) {
+                                Modifier.focusRequester(firstItemFocus)
+                            } else Modifier
+                        )
+                        .then(
+                            if (index == 0) Modifier.navUpOnPreview(firstItemNavUpFocus) else Modifier
+                        )
                 )
             }
         }
@@ -429,12 +511,18 @@ fun TvHeroCarousel(
     items: List<MediaItem>,
     onSelect: (MediaItem) -> Unit,
     modifier: Modifier = Modifier,
-    heroFocus: FocusRequester? = null
+    heroFocus: FocusRequester? = null,
+    onFocused: (() -> Unit)? = null,
+    navUpFocus: FocusRequester? = null
 ) {
     if (items.isEmpty()) return
-    var current by remember(items) { mutableStateOf(0) }
+    val carouselKey = items.joinToString("|") { "${it.siteKey}:${it.vodId}:${it.key}:${it.title}" }
+    // TMDB 异步补图只替换图片字段，不改变影片身份；不能因列表对象变化把轮播重置到第一张。
+    var current by remember(carouselKey) { mutableStateOf(0) }
     val item = items[current.coerceIn(0, items.lastIndex)]
-    val backdrop = TmdbRepository.backdropUrl(item.backdropPath ?: item.posterPath, high = true)
+    val backdropChoice = ImageResolver.backdrop(item, SettingsStore.hasApiKey())
+    val backdrop = TmdbRepository.backdropUrl(backdropChoice.primary, high = true)
+    val fallbackBackdrop = TmdbRepository.backdropUrl(backdropChoice.fallback, high = true)
 
     Column(modifier = modifier.fillMaxWidth()) {
         Box(
@@ -448,8 +536,11 @@ fun TvHeroCarousel(
                 modifier = Modifier
                     .fillMaxSize()
                     .then(if (heroFocus != null) Modifier.focusRequester(heroFocus) else Modifier)
+                    .onFocusChanged { if (it.isFocused) onFocused?.invoke() }
+                    .navUpOnPreview(navUpFocus)
                     .onKeyEvent { ev ->
-                        if (ev.type != KeyEventType.KeyDown || items.size <= 1) return@onKeyEvent false
+                        if (ev.type != KeyEventType.KeyDown) return@onKeyEvent false
+                        if (items.size <= 1) return@onKeyEvent false
                         when (ev.key) {
                             Key.DirectionRight -> {
                                 current = (current + 1) % items.size
@@ -462,35 +553,25 @@ fun TvHeroCarousel(
                             else -> false
                         }
                     },
-                shape = TvFocus.Shape,
-                scale = CardDefaults.scale(focusedScale = 1.02f)
+                shape = TvFocus.HeroShape,
+                border = TvFocus.borderlessCardBorder(),
+                scale = CardDefaults.scale(focusedScale = 1.015f)
             ) {
                 Box(Modifier.fillMaxSize()) {
-                    if (backdrop != null) {
-                        AsyncImage(
-                            model = backdrop,
-                            contentDescription = item.title,
-                            placeholder = painterResource(R.drawable.placeholder_poster),
-                            error = painterResource(R.drawable.placeholder_poster),
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    } else {
-                        Image(
-                            painter = painterResource(R.drawable.placeholder_poster),
-                            contentDescription = item.title,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
+                    TvRemoteImage(
+                        primaryUrl = backdrop,
+                        fallbackUrl = fallbackBackdrop,
+                        contentDescription = item.title,
+                        modifier = Modifier.fillMaxSize()
+                    )
                     Box(
                         Modifier
                             .fillMaxSize()
                             .background(
                                 Brush.horizontalGradient(
                                     listOf(
-                                        Color(0xEE0B0D12),
-                                        Color(0x880B0D12),
+                                        Color(0xF207090D),
+                                        Color(0xB307090D),
                                         Color.Transparent
                                     )
                                 )
@@ -502,14 +583,6 @@ fun TvHeroCarousel(
                             .fillMaxWidth(0.62f)
                             .padding(horizontal = 28.dp, vertical = 26.dp)
                     ) {
-                        Text(
-                            text = "TimeTv 精选",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = TvColors.AccentSoft,
-                            letterSpacing = 2.sp
-                        )
-                        Spacer(Modifier.height(8.dp))
                         Text(
                             text = item.title,
                             fontSize = 34.sp,
@@ -535,23 +608,6 @@ fun TvHeroCarousel(
                                 color = TvColors.TextSecondary,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Spacer(Modifier.height(14.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                Modifier
-                                    .clip(TvFocus.SmallShape)
-                                    .background(TvColors.Accent)
-                                    .padding(horizontal = 16.dp, vertical = 7.dp)
-                            ) {
-                                Text("▶  OK 查看详情", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                            }
-                            Spacer(Modifier.width(14.dp))
-                            Text(
-                                text = "← → 切换精选",
-                                fontSize = 13.sp,
-                                color = TvColors.TextSecondary
                             )
                         }
                     }
@@ -655,6 +711,7 @@ fun TvInputDialog(
 ) {
     var value by remember { mutableStateOf(initialValue) }
     var focused by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf(false) }
     val inputFocus = remember { FocusRequester() }
     val confirmFocus = remember { FocusRequester() }
     val cancelFocus = remember { FocusRequester() }
@@ -673,6 +730,9 @@ fun TvInputDialog(
             value = value,
             onValueChange = { value = it },
             singleLine = true,
+            // 默认只读，避免搜狗等 TV 输入法在获焦时自动弹出并抢占方向键。
+            // 按 OK 后才进入编辑态并显式唤起输入法。
+            readOnly = !editing,
             textStyle = TextStyle(
                 fontSize = 18.sp,
                 color = TvColors.TextPrimary
@@ -685,6 +745,7 @@ fun TvInputDialog(
                 .focusRequester(inputFocus)
                 .onFocusChanged { state ->
                     focused = state.isFocused
+                    if (!state.isFocused) editing = false
                     // 不在获焦瞬间弹输入法：TV 输入法（如搜狗 TV IME）会抢占方向键/返回键，
                     // 导致遥控器无法在输入框与按钮间移动焦点。改为按 OK 才唤起。
                 }
@@ -694,10 +755,16 @@ fun TvInputDialog(
                     if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                     when (ev.key) {
                         Key.Enter, Key.DirectionCenter -> {
-                            showTvIme(context, view)
+                            if (!editing) {
+                                editing = true
+                                view.postDelayed({ if (editing) showTvIme(context, view) }, 80)
+                            } else {
+                                showTvIme(context, view)
+                            }
                             true
                         }
                         Key.DirectionDown -> {
+                            editing = false
                             hideTvIme(context, view)
                             confirmFocus.requestFocus()
                             true
@@ -727,7 +794,7 @@ fun TvInputDialog(
             }
         )
         if (statusText.isNotBlank()) {
-            Text(statusText, fontSize = 14.sp, color = TvColors.TextSecondary)
+        Text(statusText, fontSize = 14.sp, color = TvColors.TextSecondary)
         }
         Row(
             horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -751,13 +818,15 @@ fun TvInputDialog(
                 modifier = Modifier.focusRequester(cancelFocus)
             )
             Text(
-                text = "OK 唤起输入法 · ↓ 移动到按钮 · 返回键关闭",
+                text = "OK 输入 · 返回键收起输入法 · ↓ 移到按钮",
                 fontSize = 12.sp,
                 color = TvColors.TextMuted,
                 modifier = Modifier.align(Alignment.CenterVertically)
             )
         }
-        LaunchedEffect(Unit) { runCatching { inputFocus.requestFocus() } }
+        LaunchedEffect(Unit) {
+            runCatching { inputFocus.requestFocus() }
+        }
     }
 }
 
@@ -847,7 +916,8 @@ fun TvStateBox(
     description: String,
     actionLabel: String? = null,
     onAction: () -> Unit = {},
-    actionFocus: FocusRequester? = null
+    actionFocus: FocusRequester? = null,
+    actionUpFocus: FocusRequester? = null
 ) {
     Box(
         modifier = Modifier
@@ -873,7 +943,8 @@ fun TvStateBox(
                     text = actionLabel,
                     onClick = onAction,
                     primary = true,
-                    modifier = if (actionFocus != null) Modifier.focusRequester(actionFocus) else Modifier
+                    modifier = (if (actionFocus != null) Modifier.focusRequester(actionFocus) else Modifier)
+                        .navUpOnPreview(actionUpFocus)
                 )
                 LaunchedEffect(actionFocus) {
                     actionFocus?.let { runCatching { it.requestFocus() } }

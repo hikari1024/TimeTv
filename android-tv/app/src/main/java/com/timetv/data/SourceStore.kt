@@ -14,6 +14,7 @@ object SourceStore {
     private const val KEY_SUBS = "subscriptions"
     private const val KEY_SITES = "sites"
     private const val KEY_ACTIVE = "active_site"
+    private const val KEY_LIVES = "live_sources"
 
     private lateinit var prefs: SharedPreferences
 
@@ -68,6 +69,7 @@ object SourceStore {
         saveSubscriptions(subscriptions().filterNot { it.url == url })
         // replaceSites 会在当前站点失效时自动切到剩余的第一个可用站点
         replaceSites(url, emptyList())
+        replaceLives(url, emptyList())
     }
 
     // ---------- 站点 ----------
@@ -86,7 +88,9 @@ object SourceStore {
                     type = o.optInt("type", 0),
                     ext = o.optString("ext", ""),
                     subscription = o.optString("subscription", ""),
-                    spider = o.optString("spider", "")
+                    spider = o.optString("spider", ""),
+                    jar = o.optString("jar", ""),
+                    scriptUrl = o.optString("scriptUrl", "")
                 ).takeIf { it.key.isNotBlank() }
             }
         } catch (_: Exception) {
@@ -104,7 +108,9 @@ object SourceStore {
                 .put("type", it.type)
                 .put("ext", it.ext)
                 .put("subscription", it.subscription)
-                .put("spider", it.spider))
+                .put("spider", it.spider)
+                .put("jar", it.jar)
+                .put("scriptUrl", it.scriptUrl))
         }
         p().edit().putString(KEY_SITES, arr.toString()).apply()
     }
@@ -119,6 +125,47 @@ object SourceStore {
     }
 
     fun removeSitesOf(subscription: String) = replaceSites(subscription, emptyList())
+
+    // ---------- 直播列表（订阅根 lives[]） ----------
+
+    fun liveSources(): List<LiveSource> {
+        val raw = p().getString(KEY_LIVES, "") ?: return emptyList()
+        if (raw.isBlank()) return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                LiveSource(
+                    subscription = o.optString("subscription", ""),
+                    name = o.optString("name", ""),
+                    url = o.optString("url", ""),
+                    group = o.optString("group", ""),
+                    ua = o.optString("ua", ""),
+                    logo = o.optString("logo", "")
+                ).takeIf { it.url.isNotBlank() }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun saveLives(list: List<LiveSource>) {
+        val arr = JSONArray()
+        list.forEach {
+            arr.put(JSONObject()
+                .put("subscription", it.subscription)
+                .put("name", it.name)
+                .put("url", it.url)
+                .put("group", it.group)
+                .put("ua", it.ua)
+                .put("logo", it.logo))
+        }
+        p().edit().putString(KEY_LIVES, arr.toString()).apply()
+    }
+
+    fun replaceLives(subscription: String, parsed: List<LiveSource>) {
+        saveLives(liveSources().filterNot { it.subscription == subscription } + parsed)
+    }
 
     fun site(key: String): SourceSite? = sites().firstOrNull { it.key == key }
 

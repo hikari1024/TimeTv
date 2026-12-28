@@ -3,6 +3,8 @@ package com.timetv.data
 import android.content.Context
 import android.content.SharedPreferences
 import com.timetv.BuildConfig
+import org.json.JSONArray
+import org.json.JSONObject
 
 object SettingsStore {
     private const val PREF = "koreplay_tv_settings"
@@ -15,7 +17,7 @@ object SettingsStore {
     private const val KEY_HOME_TAB = "home_tab"
     private const val KEY_FOCUS_ROW = "focus_row"
     private const val KEY_FOCUS_COL = "focus_col"
-    private const val KEY_SPIDER_RUNTIME = "spider_runtime_enabled"
+    private const val KEY_HISTORY = "watch_history"
 
     private lateinit var prefs: SharedPreferences
 
@@ -73,7 +75,7 @@ object SettingsStore {
         val raw = p().getString(KEY_WATCHLIST, "") ?: return emptyList()
         if (raw.isBlank()) return emptyList()
         return raw.split("\n").mapNotNull { line ->
-            val parts = line.split("|", limit = 7)
+            val parts = line.split("|", limit = 9)
             if (parts.size < 4) return@mapNotNull null
             val id = parts[1].toIntOrNull() ?: return@mapNotNull null
             MediaItem(
@@ -83,7 +85,9 @@ object SettingsStore {
                 posterPath = parts[3].ifBlank { null },
                 backdropPath = parts.getOrNull(4)?.ifBlank { null },
                 siteKey = parts.getOrNull(5).orEmpty(),
-                vodId = parts.getOrNull(6).orEmpty()
+                vodId = parts.getOrNull(6).orEmpty(),
+                tmdbPosterPath = parts.getOrNull(7)?.ifBlank { null },
+                tmdbBackdropPath = parts.getOrNull(8)?.ifBlank { null }
             )
         }
     }
@@ -112,7 +116,9 @@ object SettingsStore {
                     it.posterPath.orEmpty(),
                     it.backdropPath.orEmpty(),
                     it.siteKey,
-                    it.vodId
+                    it.vodId,
+                    it.tmdbPosterPath.orEmpty(),
+                    it.tmdbBackdropPath.orEmpty()
                 ).joinToString("|")
             }
         ).apply()
@@ -127,10 +133,78 @@ object SettingsStore {
     fun focusRow(): Int = p().getInt(KEY_FOCUS_ROW, 0)
     fun focusCol(): Int = p().getInt(KEY_FOCUS_COL, 0)
 
-    /**
-     * 实验性：是否加载订阅下发的 dex spider 包。
-     * 默认关闭——加载远端 dex/so 属于任意代码执行，必须用户显式知情开启。
-     */
-    fun spiderRuntimeEnabled(): Boolean = p().getBoolean(KEY_SPIDER_RUNTIME, false)
-    fun setSpiderRuntimeEnabled(value: Boolean) = p().edit().putBoolean(KEY_SPIDER_RUNTIME, value).apply()
+    // ---------- 播放历史 ----------
+
+    private fun saveHistory(entries: List<HistoryEntry>) {
+        val arr = JSONArray()
+        entries.forEach { entry ->
+            val item = entry.item
+            arr.put(JSONObject()
+                .put("mediaType", item.mediaType)
+                .put("id", item.id)
+                .put("title", item.title)
+                .put("posterPath", item.posterPath.orEmpty())
+                .put("backdropPath", item.backdropPath.orEmpty())
+                .put("tmdbPosterPath", item.tmdbPosterPath.orEmpty())
+                .put("tmdbBackdropPath", item.tmdbBackdropPath.orEmpty())
+                .put("siteKey", item.siteKey)
+                .put("vodId", item.vodId)
+                .put("remarks", item.remarks)
+                .put("episodeTitle", entry.episodeTitle)
+                .put("url", entry.url)
+                .put("watchedAt", entry.watchedAt))
+        }
+        p().edit().putString(KEY_HISTORY, arr.toString()).apply()
+    }
+
+    fun history(): List<HistoryEntry> {
+        val raw = p().getString(KEY_HISTORY, "") ?: return emptyList()
+        if (raw.isBlank()) return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val item = MediaItem(
+                    id = o.optInt("id", -1),
+                    mediaType = o.optString("mediaType", "movie"),
+                    title = o.optString("title", ""),
+                    posterPath = o.optString("posterPath", "").ifBlank { null },
+                    backdropPath = o.optString("backdropPath", "").ifBlank { null },
+                    tmdbPosterPath = o.optString("tmdbPosterPath", "").ifBlank { null },
+                    tmdbBackdropPath = o.optString("tmdbBackdropPath", "").ifBlank { null },
+                    siteKey = o.optString("siteKey", ""),
+                    vodId = o.optString("vodId", ""),
+                    remarks = o.optString("remarks", "")
+                )
+                if (item.id < 0 || item.title.isBlank()) null else HistoryEntry(
+                    item = item,
+                    episodeTitle = o.optString("episodeTitle", ""),
+                    url = o.optString("url", ""),
+                    watchedAt = o.optLong("watchedAt", 0L)
+                )
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun addHistory(item: MediaItem, episodeTitle: String, url: String) {
+        val current = history().filterNot {
+            it.item.key == item.key && it.episodeTitle == episodeTitle
+        }
+        saveHistory(
+            (listOf(
+                HistoryEntry(
+                    item = item,
+                    episodeTitle = episodeTitle.ifBlank { item.title },
+                    url = url,
+                    watchedAt = System.currentTimeMillis()
+                )
+            ) + current).take(80)
+        )
+    }
+
+    fun clearHistory() {
+        p().edit().remove(KEY_HISTORY).apply()
+    }
 }

@@ -16,6 +16,8 @@ object TmdbRepository {
     private const val API = "https://api.themoviedb.org/3"
     private const val IMG = "https://image.tmdb.org/t/p/"
     private val executor = Executors.newFixedThreadPool(4)
+    // 首页背景补图与详情请求隔离，避免大量搜索任务排队时阻塞用户正在打开的详情。
+    private val enrichExecutor = Executors.newFixedThreadPool(2)
     private val main = Handler(Looper.getMainLooper())
 
     private fun <T> async(callable: Callable<T>, onSuccess: (T) -> Unit, onError: (Exception) -> Unit) {
@@ -31,39 +33,57 @@ object TmdbRepository {
 
     /** 源返回的图片是绝对地址，TMDB 返回的是 path；统一在这里兼容，UI 层无需区分 */
     private fun isAbsolute(path: String): Boolean =
-        path.startsWith("http://", true) || path.startsWith("https://", true)
+        path.startsWith("http://", true) || path.startsWith("https://", true) ||
+            path.startsWith("data:image/", true)
 
-    fun posterUrl(path: String?): String? = path?.let {
+    /** v3 API Key 为 32 位十六进制；同时兼容 v4 Read Access Token（JWT，走 Bearer） */
+    fun isValidKeyFormat(key: String): Boolean = TmdbKeyFormat.isValid(key)
+
+    private fun isBearer(key: String): Boolean = TmdbKeyFormat.isBearer(key)
+
+    private fun tmdbImageUrl(size: String, path: String): String {
+        val clean = path.trim()
+        if (isAbsolute(clean)) return clean
+        return IMG + size + if (clean.startsWith("/")) clean else "/$clean"
+    }
+
+    fun posterUrl(path: String?): String? = path?.trim()?.takeIf { it.isNotBlank() }?.let {
         if (isAbsolute(it)) it
-        else IMG + (if (SettingsStore.highQuality()) "original" else "w500") + it
+        else tmdbImageUrl(if (SettingsStore.highQuality()) "original" else "w500", it)
     }
 
     fun backdropUrl(path: String?, high: Boolean = false): String? = path?.let {
         if (isAbsolute(it)) it
-        else IMG + when {
+        else tmdbImageUrl(when {
             high || SettingsStore.highQuality() -> "original"
             else -> "w1280"
-        } + it
+        }, it)
     }
 
     fun profileUrl(path: String?): String? = path?.let {
-        if (isAbsolute(it)) it else IMG + "w342" + it
+        if (isAbsolute(it)) it else tmdbImageUrl("w342", it)
     }
 
     private fun get(path: String, extraQuery: String = ""): JSONObject {
         val key = SettingsStore.apiKey()
         if (key.isBlank()) throw IllegalStateException("MISSING_API_KEY")
-        val sep = if (path.contains("?")) "&" else "?"
-        val url = URL("$API$path${sep}api_key=${URLEncoder.encode(key, "UTF-8")}$extraQuery")
+        val bearer = isBearer(key)
+        val query = buildList {
+            if (path.contains("?")) add(path.substringAfter("?"))
+            if (!bearer) add("api_key=${URLEncoder.encode(key, "UTF-8")}")
+            extraQuery.trimStart('?', '&').takeIf { it.isNotBlank() }?.let(::add)
+        }.joinToString("&")
+        val url = URL("$API${path.substringBefore("?")}" + if (query.isBlank()) "" else "?$query")
         val conn = (url.openConnection() as HttpURLConnection).apply {
             connectTimeout = 15000
             readTimeout = 20000
             requestMethod = "GET"
             setRequestProperty("Accept", "application/json")
+            if (bearer) setRequestProperty("Authorization", "Bearer $key")
         }
         return try {
             val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val stream = if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
             val body = BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { it.readText() }
             if (code == 401) throw IllegalStateException("INVALID_API_KEY")
             if (code !in 200..299) throw IllegalStateException("HTTP_$code: ${body.take(200)}")
@@ -84,12 +104,16 @@ object TmdbRepository {
     fun validateApiKey(key: String, onResult: (state: Int, message: String) -> Unit) {
         executor.submit {
             val result: Pair<Int, String> = try {
-                val conn = (URL("$API/configuration?api_key=${URLEncoder.encode(key.trim(), "UTF-8")}")
-                    .openConnection() as HttpURLConnection).apply {
+                val clean = key.trim()
+                val bearer = isBearer(clean)
+                val url = if (bearer) "$API/configuration"
+                else "$API/configuration?api_key=${URLEncoder.encode(clean, "UTF-8")}"
+                val conn = (URL(url).openConnection() as HttpURLConnection).apply {
                     connectTimeout = 12000
                     readTimeout = 15000
                     requestMethod = "GET"
                     setRequestProperty("Accept", "application/json")
+                    if (bearer) setRequestProperty("Authorization", "Bearer $clean")
                 }
                 try {
                     when (val code = conn.responseCode) {
@@ -126,19 +150,23 @@ object TmdbRepository {
             } ?: emptyList()
             val id = o.optInt("id", -1)
             if (id < 0 || title.isBlank()) continue
+            val poster = o.optString("poster_path", "").ifBlank { null }
+            val backdrop = o.optString("backdrop_path", "").ifBlank { null }
             out.add(
                 MediaItem(
                     id = id,
                     mediaType = type,
                     title = title,
                     overview = o.optString("overview", ""),
-                    posterPath = o.optString("poster_path", "").ifBlank { null },
-                    backdropPath = o.optString("backdrop_path", "").ifBlank { null },
+                    posterPath = poster,
+                    backdropPath = backdrop,
                     voteAverage = o.optDouble("vote_average", 0.0),
                     releaseDate = o.optString("release_date", "").ifBlank { o.optString("first_air_date", "") },
                     genreIds = genres,
                     popularity = o.optDouble("popularity", 0.0),
-                    seasonCount = o.optInt("number_of_seasons", 0)
+                    seasonCount = o.optInt("number_of_seasons", 0),
+                    tmdbPosterPath = poster,
+                    tmdbBackdropPath = backdrop
                 )
             )
         }
@@ -237,18 +265,22 @@ object TmdbRepository {
             val o = get("/$type/$id", languageQuery() + append)
 
             val title = o.optString("title", "").ifBlank { o.optString("name", "") }
+            val poster = o.optString("poster_path", "").ifBlank { null }
+            val backdrop = o.optString("backdrop_path", "").ifBlank { null }
             val item = MediaItem(
                 id = o.optInt("id", id),
                 mediaType = type,
                 title = title,
                 overview = o.optString("overview", ""),
-                posterPath = o.optString("poster_path", "").ifBlank { null },
-                backdropPath = o.optString("backdrop_path", "").ifBlank { null },
+                posterPath = poster,
+                backdropPath = backdrop,
                 voteAverage = o.optDouble("vote_average", 0.0),
                 releaseDate = o.optString("release_date", "").ifBlank { o.optString("first_air_date", "") },
                 genreIds = emptyList(),
                 popularity = o.optDouble("popularity", 0.0),
-                seasonCount = o.optInt("number_of_seasons", 0)
+                seasonCount = o.optInt("number_of_seasons", 0),
+                tmdbPosterPath = poster,
+                tmdbBackdropPath = backdrop
             )
 
             val genres = o.optJSONArray("genres")?.let { g ->
@@ -349,13 +381,57 @@ object TmdbRepository {
     }
 
     fun search(query: String, onSuccess: (List<MediaItem>) -> Unit, onError: (Exception) -> Unit) {
-        async({
-            if (query.isBlank()) return@async emptyList()
-            val encoded = URLEncoder.encode(query.trim(), "UTF-8")
-            parseItems(
-                get("/search/multi", languageQuery() + "&include_adult=false&query=$encoded")
-                    .optJSONArray("results") ?: JSONArray()
-            ).filter { it.mediaType == "movie" || it.mediaType == "tv" }
-        }, onSuccess, onError)
+        async({ searchSync(query) }, onSuccess, onError)
+    }
+
+    private fun searchSync(query: String): List<MediaItem> {
+        if (query.isBlank()) return emptyList()
+        val encoded = URLEncoder.encode(query.trim(), "UTF-8")
+        return parseItems(
+            get("/search/multi", languageQuery() + "&include_adult=false&query=$encoded")
+                .optJSONArray("results") ?: JSONArray()
+        ).filter { it.mediaType == "movie" || it.mediaType == "tv" }
+    }
+
+    /** 从 TMDB 搜索结果里尽量选同名且年份吻合的一项，避免把同名影片的图片套错 */
+    fun bestMatch(item: MediaItem, found: List<MediaItem>): MediaItem? {
+        if (found.isEmpty()) return null
+        fun norm(value: String) = value.lowercase()
+            .replace(Regex("[\\s·:：\\-—_/()（）]+"), "")
+        val title = norm(item.title)
+        return found.firstOrNull {
+            norm(it.title) == title && item.year.isNotBlank() && it.year == item.year
+        } ?: found.firstOrNull { norm(it.title) == title } ?: found.firstOrNull()
+    }
+
+    /**
+     * 首页站源数据本身不经过 TMDB。配置 Key 后异步补齐海报/背景的 TMDB 路径，
+     * 用于站源图缺失或加载失败时的兜底；不阻塞首页内容展示。
+     */
+    fun enrichHomeImages(data: HomeData, onItem: (MediaItem) -> Unit) {
+        val selected = (data.hero + data.rows.flatMap { it.items.take(20) })
+            .distinctBy { it.title }
+            .filter { it.title.isNotBlank() }
+            .take(100)
+        selected.forEach { item ->
+            enrichExecutor.submit {
+                try {
+                    val found = searchSync(item.title)
+                    val match = bestMatch(item, found)
+                    if (match != null) {
+                        val tmdbPoster = match.tmdbPosterPath ?: match.posterPath
+                        val tmdbBackdrop = match.tmdbBackdropPath ?: match.backdropPath ?: tmdbPoster
+                        main.post {
+                            onItem(item.copy(
+                                tmdbPosterPath = tmdbPoster,
+                                tmdbBackdropPath = tmdbBackdrop
+                            ))
+                        }
+                    }
+                } catch (_: Exception) {
+                    // 首页补图失败不影响站源图片与页面展示
+                }
+            }
+        }
     }
 }

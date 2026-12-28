@@ -31,75 +31,105 @@ Koreplay uses Trakt but is not endorsed or certified by Trakt.
 
 ## TimeTv（Android TV 客户端）
 
-基于本仓库生态新增的 **TimeTv Android TV 空壳影视客户端**，工程位于 [`android-tv/`](./android-tv/)。
+基于本仓库生态新增的 **TimeTv Android TV 空壳影视客户端**，工程位于 [`android-tv/`](./android-tv/)。当前代码在 `0.0.1` 分支上继续开发。
 
 **空壳 = 应用本身不含任何站点、影片或播放地址**：所有分类、列表、详情与播放链接都来自用户在「设置 → 内容源订阅」中自行配置的源。仓库不内置任何默认源、API Key 或订阅地址。
 
-### 特性
-- **Compose for TV 架构**：UI 全量基于 `androidx.tv:tv-material:1.0.1`（TV Material3 `Card` / `Button` / `Surface`）+ Compose `focusRestorer`，单 Activity 路由栈统一管理返回与焦点；不再使用自研 View 焦点引擎。顶部导航为自绘组件（显式左右焦点映射 + 深色聚焦底 + 白描边白字），避免 `TabRow` 默认 PillIndicator 在聚焦时变成白底白字
-- **32 位 Android TV 兼容**：`minSdk 21`，`abiFilters = armeabi-v7a`，仅含 Compose 图形路径库自带的 7 KB `lib/armeabi-v7a/libandroidx.graphics.path.so`，无 64 位独占 native 库，声明 `LEANBACK_LAUNCHER` 与 `android.software.leanback`
-- **统一遥控器焦点规范**：`TvFocus` 为所有卡片/按钮/导航项/输入框/选集/设置项提供一致的 3dp 白色描边 + 红色辉光 + 1.08 倍放大 + 容器色抬升；每页进入自动聚焦首个交互项，横向行与网格用 `focusRestorer()` 记忆焦点，从详情/设置返回时恢复离开前的焦点；Compose `Dialog` 独立窗口天然锁定弹窗焦点
-- **Apple TV / Netflix 风格 UI**：全屏 Hero 轮播（← → 切换、OK 进详情）、2:3 高清海报行、排名徽章、详情页高清横幅与海报、高清剧照画廊（原图全屏查看，左右键切换）、演员表、播放线路与选集、相似推荐
-- **内容源驱动**：首页/电影/剧集/搜索/详情/播放全部走用户配置的源；源返回的海报、简介、播放线路直接渲染
-- **TV 输入交互**：设置弹窗与搜索页均只有一个输入框，聚焦后按 OK 唤起系统输入法（可输入中文）；不再内置屏幕键盘
-- **TMDB 可选增强**：填写 TMDB v3 API Key 后，用标题匹配补充高清海报、剧照、演员与评分；**不填写也能正常观影**，且启动时不会弹出任何设置弹窗
-- **本地片单与播放源模板回落**：收藏状态持久化在本机；源未给出播放地址时可回落到 URL 模板
+### 本次改造内容
+
+- **顶部六项导航**：首页、直播、搜索、历史、收藏、设置；移除原来的电影 / 剧集入口，「我的片单」统一更名为「收藏」。
+- **内置脚本运行时，无需手动下载模块**：
+  - Dex / JAR（猫源）：沿用 `DexClassLoader`，按订阅的 `spider` / 站点 `jar` 字段自动下载、校验 MD5 并加载。
+  - JavaScript：内置 QuickJS，支持订阅里相对配置路径的 `./xxx.js`、`js`/`jar` 入口和 `export default` 默认导出。
+  - Python：内置 CPython 3.8（Chaquopy 15，为兼容 API 21 / armeabi-v7a 的 lxml wheel）与 `base.spider.Spider` 兼容层，支持 `./xxx.py`，无需安装 Python 或额外插件。
+  - 不再有「脚本运行时（实验性）」开关；设置页只展示运行时已内置。运行时库随 APK 打包，**源脚本本身**仍由你配置的订阅按需下载。
+- **首页去品牌化**：移除「TimeTv 精选」、操作提示条和「当前站点」页脚，Hero 只保留 TMDB / 站源返回的标题、年份、评分、备注、简介与图片。
+- **首页片单纯海报**：首页内容行的海报卡片不再叠加片名、年份、评分、排名和备注文字，也不在焦点/非焦点状态绘制白色边框；焦点通过放大与阴影体现。Hero 同样去掉白边。
+- **Netflix / HBO Max 风格**：更深的黑色背景、低存在感分割线、紧凑圆角海报与红色强调色，导航选中态改为红色文字。
+- **TMDB 图片链路修复**：
+  - 未配置 TMDB Key 时，海报、详情背景只使用站源图片；站源没提供横图时用站源海报充当详情背景。
+  - 配置 TMDB Key 后，详情页与首页 Hero 优先使用 TMDB 图片，站源图作为加载失败的兜底；首页片单优先显示站源海报（按需求），站源图片缺失或加载失败时自动回退 TMDB。
+  - TMDB 图片与站源图片分开保存，加载失败时 Coil 会真的切换到备用地址，而不是只显示占位图。
+  - 修复无前导 `/` 的 TMDB path、`//` 协议相对图片、`/upload/...` 与 `upload/...` 站源相对图片无法解析的问题。
+  - 解析 TVBox 猫源常见的 `图片URL@Referer=...@User-Agent=...` 后缀，在 Coil 发起请求前拆出真实 URL 并添加对应请求头（豆瓣等防盗链图片）。
+  - TMDB Key 同时支持 **v3 32 位十六进制 API Key** 与 **v4 Read Access Token（JWT）**；v4 使用 `Authorization: Bearer` 验证和请求。
+  - 首页加载站源后异步按标题 + 年份匹配 TMDB，最多补齐前 20 张/行、总计 100 张图片，不阻塞首页首屏或详情页。
+- **直播页**：解析当前订阅根 `lives[]`（优先当前站点所属订阅，否则合并全部订阅）的 M3U / TXT 直播列表，按分组展示频道并可直接播放；不计入点播历史。
+- **历史页**：本地保存最近 80 条点播播放记录（影片、集数、时间）；点击记录会优先回到详情页重新解析最新播放地址。直播不记入历史，设置页可清空。
+- **脚本源播放**：选集后会调用脚本的 `playerContent(flag, id, vipFlags)` 获取最终播放 URL，不再只能播放详情里恰好是直链的集数。
+
+### 架构与兼容性
+
+- **Compose for TV**：UI 基于 `androidx.tv:tv-material:1.0.1`，单 Activity 路由栈统一管理返回与焦点；顶部导航为自绘组件，显式声明左右焦点映射。
+- **32 位 Android TV 兼容**：`minSdk 21`，`abiFilters = armeabi-v7a`；APK 中的 CPython、QuickJS 等原生库均为 32 位 ARM，不包含 64 位独占库。声明 `LEANBACK_LAUNCHER` 与 `android.software.leanback`。
+- **遥控器焦点**：首页、设置、弹窗等页面保持统一的放大 + 白描边焦点反馈；只有按要求取消了首页海报 / Hero 的白边。从详情/播放返回时首页不销毁组合树，内容、滚动位置和海报焦点均原位恢复；页面内最上方控件按上键会回到当前选中的导航项。
 
 ### 内容源支持范围
 
-订阅地址支持 TVBox 生态的配置格式（JSON 或 base64(JSON)，读取 `sites[]`）、图载加密订阅（如嗷呜系，调用订阅同源 `/api/decode.php` 还原明文）、中文 / IDN 域名（自动转 punycode），也支持直接填一个单站点 API 地址。请求使用 TVBox 通用 `okhttp/3.12.1` UA 并手动跟随 http→https 跨协议重定向。
+订阅地址支持 TVBox 生态的配置格式（JSON 或 base64(JSON)），读取 `sites[]` 与 `lives[]`；保留图载加密订阅（如嗷呜系，调用订阅同源 `/api/decode.php`）、中文 / IDN 域名转 punycode、HTTP→HTTPS 手动重定向与 TVBox 通用 UA。
 
 | 站点类型 | 说明 | 当前版本 |
 | --- | --- | --- |
 | `type=0` CMS JSON | 最常见的 TVBox 源，`api.php/provide/vod` 类接口 | ✅ 分类 / 列表 / 搜索 / 详情 / 播放地址 |
 | `type=1` CMS XML | 老式苹果 CMS XML 接口 | ✅ 基础字段与播放地址 |
 | 直接填 API 地址 | 单个 `provide/vod` 或带 `ac=` 的地址 | ✅ 作为单站点导入 |
-| `type=3` catvod dex spider（`csp_*Guard`） | 订阅根 `spider` 字段指向的加固 dex 包（内含 `classes.dex` 与 `assets/wexguard_v7.so`） | ✅ 实验性脚本运行时：分类 / 列表 / 搜索已可用；详情页兜底，播放地址受宿主能力限制 |
-| `type=3` 其他 spider（js / jar / py） | 需 QuickJS / Rhino / Python 运行时 | ⚠️ 可导入并列出，当前不执行脚本 |
+| `type=3` 猫源 JAR / Dex | 站点 `jar` 或订阅根 `spider` 指向 JAR/DEX 包 | ✅ 分类 / 列表 / 搜索 / 详情 / `playerContent`；见下方边界 |
+| `type=3` JavaScript | `api: "./xxx.js"` 或绝对 URL | ✅ 分类 / 列表 / 搜索 / 详情 / `playerContent`（同步型脚本） |
+| `type=3` Python | `api: "./xxx.py"` 或绝对 URL，继承 `base.spider.Spider` | ✅ 分类 / 列表 / 搜索 / 详情 / `playerContent`（常用旧/新接口） |
+| `lives[]` 直播 | M3U / TXT（`分组,#genre#`） | ✅ 分组列表与直链播放 |
 
-**实验性脚本运行时（默认关闭）**：在「设置 → 脚本运行时」显式开启后，应用会下载订阅 `spider` 字段指定的 dex 包，按订阅自带的 `;md5;` 校验、以只读权限落到 `cacheDir`，再用 `DexClassLoader` 加载并反射调用 catvod 标准接口（`homeContent` / `categoryContent` / `searchContent` / `detailContent` / `playerContent`）。宿主提供 `com.github.catvod.crawler.Spider` 基类；32 位设备加载包内 `wexguard_v7.so`，不需要额外引入 native 库。
+### 第三方脚本兼容边界（请先阅读）
 
-> ⚠️ **安全提示**：开启后等于**下载并执行订阅方下发的 dex 与 native so**（任意代码执行），只应在信任该订阅时开启。包按订阅自带 md5 校验，但 md5 只防传输篡改、不验证发布者身份。
+运行时已经随 APK 内置，不再需要安装模块；但 TVBox 脚本生态非常庞大，当前实现不等于官方 TVBox/FongMi 的全量能力：
 
-> 已知限制：加固 spider 的 `detailContent` 在缺少宿主本地代理能力时可能返回空，此时详情页回退为列表项信息（海报/标题/片单），暂无选集与播放地址；`type=3` 的 js/py 类源仍需相应脚本引擎。
-
-配置入口：**设置 → 内容源订阅 → 添加订阅地址**，支持添加/删除/单条刷新/全部刷新；**设置 → 当前内容源** 可切换已导入的可用站点；**设置 → 脚本运行时** 控制 dex spider 加载。也支持外部链接直接导入：`am start -n com.timetv/.ui.MainActivity -d <订阅地址>`（便于后续手机扫码回填）。
+- **Python**：已内置 `requests`、`beautifulsoup4`、`lxml`（含 libxml2 / libxslt 原生库）、`jsonpath-ng`、`pycryptodome` 以及 `base.spider` 常用方法（`fetch`/`post`/`html`/`regStr`/`page`/`net.req`/`net.json`/`local` 等）。未内置 `cryptography`、NumPy 等原生扩展；依赖它们的脚本会报缺少模块。`self.fetch` 返回真实的 `requests.Response`，`self.net.req` 返回 CatVod 风格的 dict。旧脚本的 `getProxyUrl`/`proxyUrl` 只能尽量透传原 URL，不提供本地代理伪装。
+- **QuickJS**：支持 `export default {...}`、`module.exports`、`__jsEvalReturn()`、全局函数以及 `home`/`category`/`detail`/`search`/`play` 别名；宿主提供同步 `fetch`/`post`/`req`/`base64`/`md5` 等，`local`/`cache` 按站点持久化。依赖 ES module `import`、Node.js 内置模块、异步 Promise 网络、`catvod` 类继承或完整 `this.net` 对象的现代脚本可能无法运行。
+- **JAR / Dex**：宿主仍只提供 `com.github.catvod.crawler.Spider` 基类，不包含完整 CatVod SDK 的本地代理、配置中心、嗅探与 Java 辅助类；加固/混淆包能否加载取决于它实际使用到的宿主能力。
+- **播放解析**：`playerContent` 返回的 `url` 需是 http(s)/rtmp/rtsp 直链；`parse: 1`、`jx: 1`、`playUrl` 解析器、自定义请求头、字幕、弹幕、DRM 等播放参数尚未接入 `VideoView`。播放器本身仍是系统 `VideoView`（未迁移 Media3/EXO）。
+- **直播**：只解析常见的 M3U / TXT；EPG、回看、台标、分组筛选与部分自定义 JSON 直播格式尚未实现。
 
 ### 构建
+
 ```bash
 cd android-tv
 # 在 local.properties 中写入：
 # sdk.dir=/path/to/Android/Sdk
 # TMDB_API_KEY=你的 TMDB v3 API Key（可选，也可在 TV 端「设置」中填写）
+# BUILD_PYTHON=/path/to/python3.12（可选；构建机默认 python3，需为 Python 3.8~3.12）
 ./gradlew assembleDebug
 # 产物：app/build/outputs/apk/debug/app-debug.apk
 ```
-> 仓库不含任何 API Key、订阅地址或播放源；全部由用户在 TV 端「设置」中填写，仅保存在设备本地 `SharedPreferences`。
 
-### 遥控器操作
-| 按键 | 行为 |
-| --- | --- |
-| 方向键 | 在顶部导航、Hero、海报行、设置项、弹窗选项之间移动焦点；聚焦项统一白色描边 + 放大 + 辉光。顶部导航显式声明左右焦点映射，任何盒子上都能用 ← → 切换菜单 |
-| OK / 确认 | 顶部导航按 OK 才切换页面（左右键只移动焦点）；打开详情 / 播放 / 唤起输入框输入法 |
-| 返回 | 关闭弹层或返回上一页；首页连按两次退出 |
-| 首页 ← → | Hero 轮播切换精选；海报行左右浏览 |
-| 输入弹窗 方向键下 | 从输入框移到「保存 / 取消」按钮行 |
-| 详情页 ← → | 全屏剧照画廊切换 |
-| 播放页 OK / ← → | 显示控制条 / 隐藏状态下 ±10 秒快进快退；控制条内所有按钮可聚焦 |
+构建环境：JDK 17、Android SDK Platform 34 / Build Tools 34.0.0、Python 3.8~3.12（Chaquopy 15 自带 pip 暂不兼容 Python 3.13；当前工程关闭了 `.pyc` 预编译，APK 内运行时仍为 Python 3.8）。如果默认 `python3` 不满足要求，在 `local.properties` 设置 `BUILD_PYTHON=/path/to/python3.x`，或通过环境变量 `TVBOX_BUILD_PYTHON` 指定。Chaquopy 会从 Maven Central 与 Chaquopy 的本地 wheel 仓库解析 CPython/依赖。
+
+> 仓库不含任何 API Key、订阅地址或播放源；全部由用户在 TV 端「设置」中填写，仅保存在设备本地 `SharedPreferences`。TMDB Key 可以通过 `local.properties` 的 `TMDB_API_KEY` 在构建期注入，用户填写的值优先。
 
 ### 首次使用
 
-1. 打开应用后进入「设置 → 内容源订阅 → 添加订阅地址」，填入订阅配置地址或单个 API 地址
-2. 应用拉取并解析配置，列出可加载站点；在「当前内容源」中选择一个
-3. 若选中的是脚本类源，先在「设置 → 脚本运行时」开启实验性脚本运行时（默认关闭）
-4. 返回首页即自动加载该站点的分类与影片，详情页可选集并直接播放
-4. （可选）「设置 → TMDB API Key」填写自己的 v3 Key（32 位十六进制），用于补充海报与剧照；应用不会在启动时自动弹出该弹窗
+1. 打开应用 →「设置 → 内容源订阅 → 添加订阅地址」，填 TVBox / 猫源 / py 源订阅地址或单个 API 地址。
+2. 应用拉取并解析配置，列出可加载站点与直播列表；在「当前内容源」中选择站点。脚本类源不再需要额外开关，选中后直接使用内置运行时。
+3. 返回首页即按当前站点加载内容。首页海报行无片名文字、无白边；OK 进入详情、播放、收藏。
+4. （可选）「设置 → TMDB API Key」填 v3 Key 或 v4 Read Access Token，用于详情页与 Hero 高清图，并在站源图片失败时兜底。
+5. 首页 Hero 可用 ← → 切换，OK 进入详情；直播页直接选择频道；历史页可继续观看或清空。
 
-编辑器支持掩码显示/隐藏与清除；设置页以 `••••••••abcd` 显示 Key。也支持通过 `local.properties` 的 `TMDB_API_KEY` 在构建期注入（用户填写的值优先）。
+### 遥控器操作
+
+| 按键 | 行为 |
+| --- | --- |
+| 方向键 | 在顶部导航、Hero、海报行、设置项、直播频道与弹窗之间移动焦点；页面最上方按↑回到当前选中导航 |
+| OK / 确认 | 切换导航页面、打开详情、播放、收藏、选择频道 |
+| 返回 | 关闭弹层或返回上一页；首页连按两次退出 |
+| 首页 ← → | 切换 Hero；海报行左右浏览 |
+| 详情页 ← → | 剧照画廊切换 |
+| 播放页 OK / ← → | 显示控制条 / 隐藏状态下 ±10 秒快进快退 |
+| 输入框 / 搜索页 | 聚焦输入框不会自动弹输入法；按 OK 进入编辑并唤起系统输入法；输入时由系统 IME 接管方向键，按返回键收起 IME 后再用↓移到「保存/搜索」等按钮。搜索输入框按IME的“搜索”键或页面“搜索”按钮提交。 |
 
 ### 后续优化
 
-- 手机扫码输入：在输入弹窗增加二维码入口，手机扫码后在网页填写并回填到 TV，减少遥控器输入长 URL / Key 的成本（`TvInputDialog` 已预留回填入口）
-- 脚本运行时：补齐加固 spider 的本地代理协议，让 `detailContent` / `playerContent` 能返回选集与播放地址；以及 `type=3` 的 js / py 类源脚本引擎
+- 将 `VideoView` 迁移到 Media3/ExoPlayer，接入自定义播放请求头、外挂字幕、m3u8 多码率与更完整的直播协议。
+- 为 Python 源补齐更多可选原生依赖（如 `cryptography`、NumPy）的 32 位 wheel，以及完整的 `net` / `proxy` 宿主接口。
+- 为 QuickJS 增加 ES module import、异步网络与 `this.net` / `catvod` 模块兼容层。
+- 为 JAR 源补齐本地代理、嗅探、配置中心等 CatVod SDK 能力。
+- 直播 EPG、回看与更丰富的直播列表格式。
 
-> 合规说明：本项目仅使用用户自行配置的源与可选的 TMDB 元数据/图片，不托管、不内置、不提供任何视频内容。
+> 合规说明：本项目仅使用用户自行配置的源与可选的 TMDB 元数据/图片，不托管、不内置、不提供任何视频内容。脚本与 JAR 由用户配置的订阅方提供，启用即表示你信任该订阅。

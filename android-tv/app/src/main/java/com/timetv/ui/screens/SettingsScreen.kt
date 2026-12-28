@@ -30,14 +30,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
+import com.timetv.BuildConfig
 import com.timetv.data.SettingsStore
 import com.timetv.data.SourceRepository
 import com.timetv.data.SourceStore
-import com.timetv.data.SpiderRuntime
 import com.timetv.data.Subscription
 import com.timetv.data.TmdbRepository
 import com.timetv.ui.AppRouter
-import com.timetv.ui.Screen
+import com.timetv.ui.MainTab
 import com.timetv.ui.TvCard
 import com.timetv.ui.TvChoiceDialog
 import com.timetv.ui.TvColors
@@ -45,8 +45,7 @@ import com.timetv.ui.TvInputDialog
 import com.timetv.ui.TvMessageDialog
 import com.timetv.ui.TvSafe
 import com.timetv.ui.TvTopNav
-
-private val MAIN_TABS = listOf("首页", "电影", "剧集", "搜索", "我的片单", "设置")
+import com.timetv.ui.navUpOnPreview
 
 private sealed interface SettingsDialog {
     data object TmdbKey : SettingsDialog
@@ -54,7 +53,7 @@ private sealed interface SettingsDialog {
     data object AddSubscription : SettingsDialog
     data class SubscriptionActions(val sub: Subscription) : SettingsDialog
     data object SitePick : SettingsDialog
-    data object SpiderRuntime : SettingsDialog
+    data object Runtimes : SettingsDialog
     data object PlaybackTemplate : SettingsDialog
     data object Region : SettingsDialog
     data object Language : SettingsDialog
@@ -77,6 +76,7 @@ fun SettingsScreen(router: AppRouter, sourcesVersion: Int = 0) {
     var busy by remember { mutableStateOf(false) }
     var refreshTick by remember { mutableStateOf(0) }
     val firstFocus = remember { FocusRequester() }
+    val topNavFocus = remember { FocusRequester() }
 
     LaunchedEffect(Unit) { runCatching { firstFocus.requestFocus() } }
     LaunchedEffect(sourcesVersion) { if (sourcesVersion > 0) refreshTick++ }
@@ -105,16 +105,22 @@ fun SettingsScreen(router: AppRouter, sourcesVersion: Int = 0) {
         busy = true
         status = "正在拉取并解析配置（含中文域名与加密订阅）…"
         SourceRepository.fetchSubscription(value,
-            onSuccess = { sites ->
+            onSuccess = { content ->
                 busy = false
                 SourceStore.addSubscription(value)
-                SourceStore.replaceSites(value, sites)
+                SourceStore.replaceSites(value, content.sites)
+                SourceStore.replaceLives(value, content.lives)
                 router.notifySourcesChanged()
                 refreshTick++
                 closeDialog()
-                val usable = sites.count { it.supported }
-                router.toast(if (usable > 0) "已导入 $usable 个可加载站点 / 共 ${sites.size} 个"
-                else "已导入 ${sites.size} 个脚本类站点，请开启「脚本运行时」后加载")
+                val usable = content.sites.count { it.supported }
+                val message = buildString {
+                    append("已导入 $usable 个可加载站点 / 共 ${content.sites.size} 个")
+                    val scripts = content.sites.count { it.usesScript }
+                    if (scripts > 0) append("，$scripts 个脚本源将自动使用内置运行时")
+                    if (content.lives.isNotEmpty()) append("，直播列表 ${content.lives.size} 个")
+                }
+                router.toast(message)
             },
             onError = { e ->
                 busy = false
@@ -127,13 +133,14 @@ fun SettingsScreen(router: AppRouter, sourcesVersion: Int = 0) {
         busy = true
         status = "正在刷新订阅…"
         SourceRepository.fetchSubscription(url,
-            onSuccess = { sites ->
+            onSuccess = { content ->
                 busy = false
-                SourceStore.replaceSites(url, sites)
+                SourceStore.replaceSites(url, content.sites)
+                SourceStore.replaceLives(url, content.lives)
                 router.notifySourcesChanged()
                 refreshTick++
                 closeDialog()
-                router.toast("已刷新：${sites.count { it.supported }} 个可加载站点")
+                router.toast("已刷新：${content.sites.count { it.supported }} 个可加载站点")
             },
             onError = { e ->
                 busy = false
@@ -154,9 +161,10 @@ fun SettingsScreen(router: AppRouter, sourcesVersion: Int = 0) {
         var ok = 0
         subs.forEach { sub ->
             SourceRepository.fetchSubscription(sub.url,
-                onSuccess = { sites ->
-                    SourceStore.replaceSites(sub.url, sites)
-                    ok += sites.count { it.supported }
+                onSuccess = { content ->
+                    SourceStore.replaceSites(sub.url, content.sites)
+                    SourceStore.replaceLives(sub.url, content.lives)
+                    ok += content.sites.count { it.supported }
                     done++
                     if (done == subs.size) {
                         busy = false
@@ -189,8 +197,8 @@ fun SettingsScreen(router: AppRouter, sourcesVersion: Int = 0) {
             router.toast("已清除 TMDB API Key")
             return
         }
-        if (!Regex("[0-9a-fA-F]{32}").matches(key)) {
-            status = "格式不正确：v3 API Key 应为 32 位十六进制字符"
+        if (!TmdbRepository.isValidKeyFormat(key)) {
+            status = "格式不正确：请输入 32 位 v3 API Key，或 v4 Read Access Token"
             return
         }
         busy = true
@@ -222,16 +230,15 @@ fun SettingsScreen(router: AppRouter, sourcesVersion: Int = 0) {
                 value = SourceStore.siteSummary()
             ) { dialog = SettingsDialog.Subscriptions },
             SettingRow(
-                title = "脚本运行时（实验性）",
-                desc = "加载订阅下发的 dex spider 包以播放猫源 / py 源；会执行第三方代码，默认关闭",
-                value = if (SettingsStore.spiderRuntimeEnabled()) "已开启 · ${SpiderRuntime.status()}" else "已关闭"
+                title = "内置运行时",
+                desc = "Dex/JAR、QuickJS、Python 3.8 已随应用打包，脚本源自动加载，无需手动下载模块",
+                value = "已内置"
             ) {
-                status = "风险提示：开启后会下载并执行订阅方提供的 dex 与 native so（任意代码执行）。仅在你信任该订阅时开启；包按订阅自带 md5 校验。"
-                dialog = SettingsDialog.SpiderRuntime
+                dialog = SettingsDialog.Runtimes
             },
             SettingRow(
                 title = "TMDB API Key",
-                desc = "可选：补充影片元数据、高清海报与剧照（v3 API Key，32 位十六进制）",
+                desc = "可选：补充影片元数据、高清海报与剧照（v3 Key 或 v4 Read Access Token）",
                 value = SettingsStore.apiKeyMasked()
             ) {
                 status = "Key 仅保存在本机，不会上传。留空保存可清除；非必填。"
@@ -263,26 +270,18 @@ fun SettingsScreen(router: AppRouter, sourcesVersion: Int = 0) {
             SettingRow(
                 title = "关于 TimeTv",
                 desc = "TimeTv · 空壳影视客户端 · Compose for TV · 32 位兼容",
-                value = "v0.0.2"
+                value = "v${BuildConfig.VERSION_NAME}"
             ) { dialog = SettingsDialog.About }
         )
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
         TvTopNav(
-            tabs = MAIN_TABS,
+            tabs = MainTab.entries.map { it.label },
             selectedIndex = 5,
-            onSelect = { idx ->
-                val target = when (idx) {
-                    1 -> Screen.Movies
-                    2 -> Screen.Tv
-                    3 -> Screen.Search
-                    4 -> Screen.Watchlist
-                    else -> Screen.Home
-                }
-                router.goMain(target)
-            },
-            modifier = Modifier.padding(horizontal = TvSafe.Horizontal)
+            onSelect = { idx -> router.goMain(MainTab.entries[idx].screen) },
+            modifier = Modifier.padding(horizontal = TvSafe.Horizontal),
+            selectedFocusRequester = topNavFocus
         )
         Text(
             text = "设置",
@@ -310,6 +309,7 @@ fun SettingsScreen(router: AppRouter, sourcesVersion: Int = 0) {
                     modifier = Modifier
                         .fillMaxWidth()
                         .then(if (index == 0) Modifier.focusRequester(firstFocus) else Modifier)
+                        .then(if (index == 0) Modifier.navUpOnPreview(topNavFocus) else Modifier)
                 ) {
                     Row(
                         modifier = Modifier
@@ -344,28 +344,19 @@ fun SettingsScreen(router: AppRouter, sourcesVersion: Int = 0) {
     }
 
     when (val d = dialog) {
-        SettingsDialog.SpiderRuntime -> TvChoiceDialog(
-            title = "脚本运行时（实验性）",
-            options = listOf(
-                "开启：加载订阅的 dex spider 包" to "on",
-                "关闭：仅使用 type=0/1 CMS 源" to "off"
-            ),
-            selectedValue = if (SettingsStore.spiderRuntimeEnabled()) "on" else "off",
-            onSelect = { value ->
-                SettingsStore.setSpiderRuntimeEnabled(value == "on")
-                refreshTick++
-                closeDialog()
-                router.toast(
-                    if (value == "on") "已开启：加载脚本类源时会下载并执行订阅的 dex 包"
-                    else "已关闭脚本运行时"
-                )
-            },
+        SettingsDialog.Runtimes -> TvMessageDialog(
+            title = "内置运行时",
+            message = "Dex / JAR 猫源：DexClassLoader 自动加载订阅 spider 包\n" +
+                "JavaScript 源：QuickJS（同步宿主接口）\n" +
+                "Python 源：CPython 3.8 + lxml / requests / bs4 + base.spider 兼容层\n\n" +
+                "三种运行时均已打包进 APK，不需要手动下载或开启。脚本由你配置的订阅提供，首次使用时自动下载到应用缓存。",
+            onConfirm = { closeDialog() },
             onDismiss = { closeDialog() }
         )
         SettingsDialog.TmdbKey -> TvInputDialog(
             title = "TMDB API Key",
-            description = "非必填，用于补充高清海报、剧照与演员信息",
-            hint = "32 位十六进制 v3 API Key",
+            description = "非必填，用于补充高清海报、剧照与演员信息；v3 Key 与 v4 Token 均可",
+            hint = "32 位 v3 API Key 或 v4 Read Access Token",
             initialValue = SettingsStore.userApiKey(),
             password = true,
             statusText = status,
@@ -405,7 +396,7 @@ fun SettingsScreen(router: AppRouter, sourcesVersion: Int = 0) {
                 onSelect = { value ->
                     when (value) {
                         "__add__" -> {
-                            status = "仅保存在本机。猫源 / py 源配置可导入，脚本类站点会标注为需运行时。"
+                            status = "仅保存在本机。TVBox / 猫源 / py 源均可导入，脚本由内置运行时自动加载。"
                             dialog = SettingsDialog.AddSubscription
                         }
                         "__refresh__" -> refreshAll()
@@ -465,14 +456,10 @@ fun SettingsScreen(router: AppRouter, sourcesVersion: Int = 0) {
                         router.notifySourcesChanged()
                         refreshTick++
                         closeDialog()
-                        if (site.isSpider && !SettingsStore.spiderRuntimeEnabled()) {
-                            dialog = SettingsDialog.Message(
-                                "已选中脚本类源",
-                                "「${site.name}」是脚本类源，还需在「设置 → 脚本运行时」开启实验性脚本运行时才能加载内容（会执行订阅下发的 dex 包）。"
-                            )
-                        } else {
-                            router.toast("已切换到 ${site.name}")
-                        }
+                        router.toast(
+                            if (site.usesScript) "已切换到 ${site.name} · ${site.kindLabel}，将自动使用内置运行时"
+                            else "已切换到 ${site.name}"
+                        )
                     }
                 },
                 onDismiss = { closeDialog() }
@@ -515,7 +502,10 @@ fun SettingsScreen(router: AppRouter, sourcesVersion: Int = 0) {
         )
         SettingsDialog.About -> TvMessageDialog(
             title = "关于 TimeTv",
-            message = "TimeTv v0.0.2 · Compose for TV 架构\n空壳影视客户端 · 32 位兼容\n遥控器全焦点适配 · 内容全部来自用户配置的订阅源",
+            message = "TimeTv v${BuildConfig.VERSION_NAME} · Compose for TV 架构\n" +
+                "空壳影视客户端 · 32 位兼容\n" +
+                "内置 Dex/JAR、QuickJS 与 Python 3.8 运行时\n" +
+                "内容全部来自用户配置的订阅源",
             onConfirm = { closeDialog() },
             onDismiss = { closeDialog() }
         )
