@@ -190,7 +190,9 @@ fun TvTopNav(
                     }
                 },
             containerColor = Color.Transparent,
-            separator = {}
+            // tv-material 1.0.1 的 TabRow 会按 tabsCount-1 取 separatorPlaceables[index]，
+            // 因此 separator 不能是空实现，必须 subcompose 出等量的零宽占位。
+            separator = { Spacer(Modifier.width(0.dp)) }
         ) {
             tabs.forEachIndexed { index, label ->
                 Tab(
