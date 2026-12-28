@@ -164,7 +164,16 @@ fun TvCard(
     }
 }
 
-/** 顶部主导航：TV TabRow 自带焦点移动与选中态，进入导航时直达当前 tab */
+/**
+ * 顶部主导航。
+ *
+ * 不使用 tv-material 的 TabRow：其默认 PillIndicator 在导航获得焦点时会用
+ * `colorScheme.onSurface`（近白）铺满选中项，与我们的白色文字叠加成「白底白字」；
+ * 且 TabRow 的左右焦点搜索依赖 horizontalScroll/selectableGroup，在部分盒子上会断链。
+ *
+ * 这里改为自绘 Row，显式声明 left/right 焦点映射，并沿用 TvFocus 的统一聚焦规范：
+ * 3dp 白描边 + 深色抬升容器 + 白字，OK 才切页（左右键只移动焦点）。
+ */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun TvTopNav(
@@ -178,45 +187,73 @@ fun TvTopNav(
         modifier = modifier.fillMaxWidth().height(TvSafe.NavHeight),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        TabRow(
-            selectedTabIndex = selectedIndex,
+        Row(
             modifier = Modifier
                 .weight(1f)
                 .focusGroup()
                 .focusProperties {
-                    enter = {
-                        val target = requesters.getOrNull(selectedIndex)
-                        target?.requestFocus()
-                        target ?: FocusRequester.Default
-                    }
+                    // 从内容区按上键进入导航时，直达当前选中 Tab
+                    enter = { requesters.getOrNull(selectedIndex) ?: FocusRequester.Default }
                 },
-            containerColor = Color.Transparent,
-            // tv-material 1.0.1 的 TabRow 会按 tabsCount-1 取 separatorPlaceables[index]，
-            // 因此 separator 不能是空实现，必须 subcompose 出等量的零宽占位。
-            separator = { Spacer(Modifier.width(0.dp)) }
+            verticalAlignment = Alignment.CenterVertically
         ) {
             tabs.forEachIndexed { index, label ->
-                Tab(
-                    selected = index == selectedIndex,
-                    // 焦点移动只高亮，按 OK 才切换页面：避免浏览导航时误跳转
-                    onFocus = {},
-                    onClick = { onSelect(index) },
+                var focused by remember(index) { mutableStateOf(false) }
+                val selected = index == selectedIndex
+                Box(
                     modifier = Modifier
-                        .padding(horizontal = 10.dp)
+                        .padding(horizontal = 8.dp)
                         .focusRequester(requesters[index])
+                        .focusProperties {
+                            // 显式左右映射：任何盒子上都能用左右键切换菜单
+                            left = requesters.getOrNull(index - 1) ?: FocusRequester.Default
+                            right = requesters.getOrNull(index + 1) ?: FocusRequester.Default
+                        }
+                        .onFocusChanged { focused = it.isFocused }
+                        .focusable()
+                        .onKeyEvent { ev ->
+                            if (ev.type == KeyEventType.KeyDown &&
+                                (ev.key == Key.DirectionCenter || ev.key == Key.Enter || ev.key == Key.NumPadEnter)
+                            ) {
+                                onSelect(index)
+                                true
+                            } else false
+                        }
+                        .clip(TvFocus.SmallShape)
+                        .background(
+                            when {
+                                focused -> TvColors.Surface2
+                                selected -> TvColors.Accent.copy(alpha = 0.20f)
+                                else -> Color.Transparent
+                            }
+                        )
+                        .border(
+                            width = if (focused) TvFocus.FocusBorderWidth else TvFocus.IdleBorderWidth,
+                            color = when {
+                                focused -> TvColors.Focus
+                                selected -> TvColors.Accent
+                                else -> Color.Transparent
+                            },
+                            shape = TvFocus.SmallShape
+                        )
+                        .padding(horizontal = 20.dp, vertical = 10.dp),
+                    contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = label,
                         fontSize = 20.sp,
-                        fontWeight = if (index == selectedIndex) FontWeight.Bold else FontWeight.Medium,
-                        color = if (index == selectedIndex) TvColors.TextPrimary else TvColors.TextSecondary,
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
+                        fontWeight = if (focused || selected) FontWeight.Bold else FontWeight.Medium,
+                        color = when {
+                            focused -> Color.White
+                            selected -> TvColors.TextPrimary
+                            else -> TvColors.TextSecondary
+                        }
                     )
                 }
             }
         }
         Text(
-            text = "方向键移动 · OK 确认 · 返回键退出",
+            text = "← → 切换菜单 · OK 确认 · 返回键退出",
             fontSize = 12.sp,
             color = TvColors.TextMuted,
             modifier = Modifier.padding(start = 16.dp)

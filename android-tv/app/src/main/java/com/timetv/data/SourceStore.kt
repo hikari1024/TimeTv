@@ -85,7 +85,8 @@ object SourceStore {
                     api = o.optString("api", ""),
                     type = o.optInt("type", 0),
                     ext = o.optString("ext", ""),
-                    subscription = o.optString("subscription", "")
+                    subscription = o.optString("subscription", ""),
+                    spider = o.optString("spider", "")
                 ).takeIf { it.key.isNotBlank() }
             }
         } catch (_: Exception) {
@@ -102,7 +103,8 @@ object SourceStore {
                 .put("api", it.api)
                 .put("type", it.type)
                 .put("ext", it.ext)
-                .put("subscription", it.subscription))
+                .put("subscription", it.subscription)
+                .put("spider", it.spider))
         }
         p().edit().putString(KEY_SITES, arr.toString()).apply()
     }

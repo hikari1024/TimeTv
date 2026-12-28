@@ -99,7 +99,7 @@ fun DetailScreen(router: AppRouter, item: MediaItem) {
         detail = null
         val site = SourceStore.site(item.siteKey)?.takeIf { it.supported }
         if (site != null && item.vodId.isNotBlank()) {
-            SourceRepository.loadDetail(site, item.vodId,
+            SourceRepository.loadDetail(site, item.vodId, fallback = item,
                 onSuccess = { vod ->
                     if (SettingsStore.hasApiKey()) {
                         enhanceWithTmdb(vod,

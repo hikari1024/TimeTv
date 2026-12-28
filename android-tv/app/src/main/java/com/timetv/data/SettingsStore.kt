@@ -15,6 +15,7 @@ object SettingsStore {
     private const val KEY_HOME_TAB = "home_tab"
     private const val KEY_FOCUS_ROW = "focus_row"
     private const val KEY_FOCUS_COL = "focus_col"
+    private const val KEY_SPIDER_RUNTIME = "spider_runtime_enabled"
 
     private lateinit var prefs: SharedPreferences
 
@@ -125,4 +126,11 @@ object SettingsStore {
     fun homeTab(): Int = p().getInt(KEY_HOME_TAB, 0)
     fun focusRow(): Int = p().getInt(KEY_FOCUS_ROW, 0)
     fun focusCol(): Int = p().getInt(KEY_FOCUS_COL, 0)
+
+    /**
+     * 实验性：是否加载订阅下发的 dex spider 包。
+     * 默认关闭——加载远端 dex/so 属于任意代码执行，必须用户显式知情开启。
+     */
+    fun spiderRuntimeEnabled(): Boolean = p().getBoolean(KEY_SPIDER_RUNTIME, false)
+    fun setSpiderRuntimeEnabled(value: Boolean) = p().edit().putBoolean(KEY_SPIDER_RUNTIME, value).apply()
 }

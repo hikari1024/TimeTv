@@ -217,6 +217,10 @@ object SourceRepository {
             JSONObject(text)
         }
         val arr = root.optJSONArray("sites") ?: JSONArray()
+        // 订阅级 spider 包：type=3 站点的全部逻辑都在这个 dex 包里
+        val spiderSpec = root.optString("spider", "").ifBlank {
+            root.opt("spider")?.toString().orEmpty().let { if (it == "null") "" else it }
+        }
         val tag = (url.hashCode() and 0x7fffffff).toString()
         val out = mutableListOf<SourceSite>()
         for (i in 0 until arr.length()) {
@@ -239,12 +243,62 @@ object SourceRepository {
                     api = api,
                     type = type,
                     ext = ext,
-                    subscription = url
+                    subscription = url,
+                    spider = spiderSpec
                 )
             )
         }
         if (out.isEmpty()) throw IllegalStateException("配置中没有可用站点（sites 为空）")
         return out
+    }
+
+    // ---------- dex spider (type=3) ----------
+
+    /** 脚本运行时是显式开启的实验能力，未开启时给出可操作的提示而不是笼统报错 */
+    private fun requireSpiderRuntime(site: SourceSite) {
+        if (!SettingsStore.spiderRuntimeEnabled()) {
+            throw IllegalStateException("该站点是脚本类源，请在「设置 → 脚本运行时」开启实验性脚本运行时后再加载")
+        }
+        if (site.spider.isBlank()) {
+            throw IllegalStateException("订阅未提供 spider 包，无法加载该脚本类源")
+        }
+    }
+
+    private fun spiderDetail(site: SourceSite, vodId: String): Pair<VodList, String> {
+        requireSpiderRuntime(site)
+        val spider = SpiderRuntime.spider(site)
+        runCatching { SpiderRuntime.call(spider, "init", SpiderRuntime.context(), site.ext) }
+        val raw = SpiderRuntime.call(spider, "detailContent", listOf(vodId))
+        if (raw.isBlank()) throw IllegalStateException("spider 未返回详情")
+        return parseJsonVodList(raw, site) to raw
+    }
+
+    private fun spiderVodList(
+        site: SourceSite,
+        tid: String,
+        page: Int,
+        keyword: String,
+        detailId: String
+    ): VodList {
+        if (detailId.isNotBlank()) return spiderDetail(site, detailId).first
+        requireSpiderRuntime(site)
+        val spider = SpiderRuntime.spider(site)
+        runCatching { SpiderRuntime.call(spider, "init", SpiderRuntime.context(), site.ext) }
+        val json = when {
+            keyword.isNotBlank() -> SpiderRuntime.call(spider, "searchContent", keyword, false)
+            tid.isNotBlank() -> SpiderRuntime.call(
+                spider, "categoryContent", tid, page.toString(), false, HashMap<String, String>()
+            )
+            else -> SpiderRuntime.call(spider, "homeContent", true)
+        }
+        if (json.isBlank()) throw IllegalStateException("spider 未返回数据")
+        return parseJsonVodList(json, site)
+    }
+
+    /** catvod 详情 JSON 常带 vod_play_from / vod_play_url，与 CMS 格式一致 */
+    private fun extractSpiderPlayGroups(raw: String, out: MutableList<PlayGroup>) {
+        val o = JSONObject(raw).optJSONArray("list")?.optJSONObject(0) ?: return
+        parsePlayUrls(o.optString("vod_play_from", ""), o.optString("vod_play_url", ""), out)
     }
 
     // ---------- CMS JSON / XML ----------
@@ -334,6 +388,7 @@ object SourceRepository {
         keyword: String = "",
         detailId: String = ""
     ): VodList {
+        if (site.type == 3) return spiderVodList(site, tid, page, keyword, detailId)
         val params = LinkedHashMap<String, String>()
         params["ac"] = if (detailId.isNotBlank()) "detail" else "videolist"
         if (detailId.isNotBlank()) params["ids"] = detailId
@@ -424,7 +479,7 @@ object SourceRepository {
             } catch (_: Exception) {
                 emptyList()
             }
-            if (first.isNotEmpty()) return@async first
+            if (first.isNotEmpty() || site.type == 3) return@async first
             // 少数源用 ac=search
             val alt = httpGet(apiUrl(site.api, mapOf("ac" to "search", "wd" to keyword)))
             if (site.type == 1) parseXmlVodList(alt, site).items
@@ -435,41 +490,63 @@ object SourceRepository {
     fun loadDetail(
         site: SourceSite,
         vodId: String,
+        fallback: MediaItem? = null,
         onSuccess: (VodDetail) -> Unit,
         onError: (Exception) -> Unit
     ) {
         async({
-            var list = fetchVodList(site, detailId = vodId)
-            if (list.items.isEmpty()) {
-                // 部分源详情走 ac=videolist&ids=
-                val alt = httpGet(apiUrl(site.api, mapOf("ac" to "videolist", "ids" to vodId)))
-                list = if (site.type == 1) parseXmlVodList(alt, site) else parseJsonVodList(alt, site)
-            }
-            val item = list.items.firstOrNull()
-                ?: throw IllegalStateException("该源未返回影片详情")
-
             val groups = mutableListOf<PlayGroup>()
-            try {
-                if (site.type != 1) {
-                    val body = httpGet(apiUrl(site.api, mapOf("ac" to "detail", "ids" to vodId)))
-                    val o = JSONObject(body).optJSONArray("list")?.optJSONObject(0)
-                    o?.let {
-                        parsePlayUrls(it.optString("vod_play_from", ""), it.optString("vod_play_url", ""), groups)
-                    }
-                } else {
-                    val body = httpGet(apiUrl(site.api, mapOf("ac" to "videolist", "ids" to vodId)))
-                    val dd = Regex("<dd>([\\s\\S]*?)</dd>").find(body)?.groupValues?.get(1).orEmpty()
-                    val eps = dd.split("#").mapNotNull { seg ->
-                        val parts = seg.split('$', limit = 2)
-                        val url = parts.getOrNull(1)?.trim().orEmpty()
-                        if (url.isBlank()) null else PlayEpisode(parts[0].trim().ifBlank { "播放" }, url)
-                    }
-                    if (eps.isNotEmpty()) groups.add(PlayGroup("默认线路", eps))
+            val item: MediaItem
+            val content: String
+            val categories: List<SourceCategory>
+            if (site.type == 3) {
+                // 部分 spider 的 detailContent 返回空（加固运行时未完整提供宿主能力）。
+                // 此时用列表项做兜底，详情页仍能展示海报/标题/片单，而不是整页报错。
+                val (list, raw) = try {
+                    spiderDetail(site, vodId)
+                } catch (e: Exception) {
+                    if (fallback != null) VodList(items = listOf(fallback)) to "" else throw e
                 }
-            } catch (_: Exception) {
-                // 详情结构不标准时仍展示简介与海报，只是没有选集
+                item = list.items.firstOrNull() ?: throw IllegalStateException("该源未返回影片详情")
+                content = item.overview
+                categories = list.categories
+                try {
+                    extractSpiderPlayGroups(raw, groups)
+                } catch (_: Exception) {
+                    // 详情结构不标准时仍展示简介与海报，只是没有选集
+                }
+            } else {
+                var list = fetchVodList(site, detailId = vodId)
+                if (list.items.isEmpty()) {
+                    // 部分源详情走 ac=videolist&ids=
+                    val alt = httpGet(apiUrl(site.api, mapOf("ac" to "videolist", "ids" to vodId)))
+                    list = if (site.type == 1) parseXmlVodList(alt, site) else parseJsonVodList(alt, site)
+                }
+                item = list.items.firstOrNull() ?: throw IllegalStateException("该源未返回影片详情")
+                content = item.overview
+                categories = list.categories
+                try {
+                    if (site.type != 1) {
+                        val body = httpGet(apiUrl(site.api, mapOf("ac" to "detail", "ids" to vodId)))
+                        val o = JSONObject(body).optJSONArray("list")?.optJSONObject(0)
+                        o?.let {
+                            parsePlayUrls(it.optString("vod_play_from", ""), it.optString("vod_play_url", ""), groups)
+                        }
+                    } else {
+                        val body = httpGet(apiUrl(site.api, mapOf("ac" to "videolist", "ids" to vodId)))
+                        val dd = Regex("<dd>([\\s\\S]*?)</dd>").find(body)?.groupValues?.get(1).orEmpty()
+                        val eps = dd.split("#").mapNotNull { seg ->
+                            val parts = seg.split('$', limit = 2)
+                            val url = parts.getOrNull(1)?.trim().orEmpty()
+                            if (url.isBlank()) null else PlayEpisode(parts[0].trim().ifBlank { "播放" }, url)
+                        }
+                        if (eps.isNotEmpty()) groups.add(PlayGroup("默认线路", eps))
+                    }
+                } catch (_: Exception) {
+                    // 详情结构不标准时仍展示简介与海报，只是没有选集
+                }
             }
-            VodDetail(item, item.overview, groups, list.categories)
+            VodDetail(item, content, groups, categories)
         }, onSuccess, onError)
     }
 

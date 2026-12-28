@@ -33,6 +33,7 @@ import androidx.tv.material3.Text
 import com.timetv.data.SettingsStore
 import com.timetv.data.SourceRepository
 import com.timetv.data.SourceStore
+import com.timetv.data.SpiderRuntime
 import com.timetv.data.Subscription
 import com.timetv.data.TmdbRepository
 import com.timetv.ui.AppRouter
@@ -53,6 +54,7 @@ private sealed interface SettingsDialog {
     data object AddSubscription : SettingsDialog
     data class SubscriptionActions(val sub: Subscription) : SettingsDialog
     data object SitePick : SettingsDialog
+    data object SpiderRuntime : SettingsDialog
     data object PlaybackTemplate : SettingsDialog
     data object Region : SettingsDialog
     data object Language : SettingsDialog
@@ -112,7 +114,7 @@ fun SettingsScreen(router: AppRouter, sourcesVersion: Int = 0) {
                 closeDialog()
                 val usable = sites.count { it.supported }
                 router.toast(if (usable > 0) "已导入 $usable 个可加载站点 / 共 ${sites.size} 个"
-                else "已导入 ${sites.size} 个站点，均为脚本类源（需脚本运行时）")
+                else "已导入 ${sites.size} 个脚本类站点，请开启「脚本运行时」后加载")
             },
             onError = { e ->
                 busy = false
@@ -219,6 +221,14 @@ fun SettingsScreen(router: AppRouter, sourcesVersion: Int = 0) {
                 desc = "添加 / 刷新 TVBox / 猫影视 / py 源配置，或直接填单个 API 地址",
                 value = SourceStore.siteSummary()
             ) { dialog = SettingsDialog.Subscriptions },
+            SettingRow(
+                title = "脚本运行时（实验性）",
+                desc = "加载订阅下发的 dex spider 包以播放猫源 / py 源；会执行第三方代码，默认关闭",
+                value = if (SettingsStore.spiderRuntimeEnabled()) "已开启 · ${SpiderRuntime.status()}" else "已关闭"
+            ) {
+                status = "风险提示：开启后会下载并执行订阅方提供的 dex 与 native so（任意代码执行）。仅在你信任该订阅时开启；包按订阅自带 md5 校验。"
+                dialog = SettingsDialog.SpiderRuntime
+            },
             SettingRow(
                 title = "TMDB API Key",
                 desc = "可选：补充影片元数据、高清海报与剧照（v3 API Key，32 位十六进制）",
@@ -334,6 +344,24 @@ fun SettingsScreen(router: AppRouter, sourcesVersion: Int = 0) {
     }
 
     when (val d = dialog) {
+        SettingsDialog.SpiderRuntime -> TvChoiceDialog(
+            title = "脚本运行时（实验性）",
+            options = listOf(
+                "开启：加载订阅的 dex spider 包" to "on",
+                "关闭：仅使用 type=0/1 CMS 源" to "off"
+            ),
+            selectedValue = if (SettingsStore.spiderRuntimeEnabled()) "on" else "off",
+            onSelect = { value ->
+                SettingsStore.setSpiderRuntimeEnabled(value == "on")
+                refreshTick++
+                closeDialog()
+                router.toast(
+                    if (value == "on") "已开启：加载脚本类源时会下载并执行订阅的 dex 包"
+                    else "已关闭脚本运行时"
+                )
+            },
+            onDismiss = { closeDialog() }
+        )
         SettingsDialog.TmdbKey -> TvInputDialog(
             title = "TMDB API Key",
             description = "非必填，用于补充高清海报、剧照与演员信息",
@@ -417,7 +445,8 @@ fun SettingsScreen(router: AppRouter, sourcesVersion: Int = 0) {
         SettingsDialog.SitePick -> {
             val all = SourceStore.sites()
             val options = all.map { site ->
-                val label = "${site.name} · ${site.kindLabel}" + if (site.supported) "" else " [需脚本运行时]"
+                val label = "${site.name} · ${site.kindLabel}" +
+                    if (site.isSpider) " [脚本]" else if (!site.supported) " [不可用]" else ""
                 label to site.key
             }
             TvChoiceDialog(
@@ -428,15 +457,22 @@ fun SettingsScreen(router: AppRouter, sourcesVersion: Int = 0) {
                     val site = SourceStore.site(key)
                     if (site == null || !site.supported) {
                         dialog = SettingsDialog.Message(
-                            "暂不支持",
-                            "该站点属于脚本类源（猫源 / py 源），需要脚本运行时，当前版本无法加载。"
+                            "暂不可用",
+                            "该站点缺少可用的 API 地址或 spider 包，无法加载。请刷新订阅或改用其他站点。"
                         )
                     } else {
                         SourceStore.setActiveSite(key)
                         router.notifySourcesChanged()
                         refreshTick++
                         closeDialog()
-                        router.toast("已切换到 ${site.name}")
+                        if (site.isSpider && !SettingsStore.spiderRuntimeEnabled()) {
+                            dialog = SettingsDialog.Message(
+                                "已选中脚本类源",
+                                "「${site.name}」是脚本类源，还需在「设置 → 脚本运行时」开启实验性脚本运行时才能加载内容（会执行订阅下发的 dex 包）。"
+                            )
+                        } else {
+                            router.toast("已切换到 ${site.name}")
+                        }
                     }
                 },
                 onDismiss = { closeDialog() }

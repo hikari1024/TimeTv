@@ -20,19 +20,28 @@ data class SourceSite(
     val api: String = "",
     val type: Int = 0,
     val ext: String = "",
-    val subscription: String = ""
+    val subscription: String = "",
+    /** 订阅根的 spider 字段：dex spider 包地址（可带 ;md5;校验值） */
+    val spider: String = ""
 ) {
-    /** type=3 是 spider（jar/js/py），需要脚本运行时，当前纯 Kotlin 版本无法执行 */
-    val supported: Boolean get() = type != 3 && api.startsWith("http", true)
+    /**
+     * type=3 是 spider（catvod dex / jar / js / py）。
+     * 只要订阅提供了 spider 包就允许选中，实际是否执行由设置里的「脚本运行时」开关决定。
+     */
+    val supported: Boolean
+        get() = if (type == 3) spider.isNotBlank() else api.startsWith("http", true)
+
+    val isSpider: Boolean get() = type == 3
 
     val kindLabel: String
         get() = when (type) {
             0 -> "TVBox / CMS JSON"
             1 -> "CMS XML"
             3 -> when {
-                ext.contains(".py", true) -> "py 源（需脚本运行时）"
-                ext.contains(".js", true) || ext.contains(".jar", true) -> "猫源 / JS 蜘蛛（需脚本运行时）"
-                else -> "spider（需脚本运行时）"
+                ext.contains(".py", true) -> "py 源（脚本）"
+                api.startsWith("csp_", true) -> "猫源 / dex 蜘蛛（脚本）"
+                ext.contains(".js", true) || ext.contains(".jar", true) -> "猫源 / JS 蜘蛛（脚本）"
+                else -> "spider（脚本）"
             }
             else -> "类型 $type"
         }

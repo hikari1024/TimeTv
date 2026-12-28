@@ -36,7 +36,7 @@ Koreplay uses Trakt but is not endorsed or certified by Trakt.
 **空壳 = 应用本身不含任何站点、影片或播放地址**：所有分类、列表、详情与播放链接都来自用户在「设置 → 内容源订阅」中自行配置的源。仓库不内置任何默认源、API Key 或订阅地址。
 
 ### 特性
-- **Compose for TV 架构**：UI 全量基于 `androidx.tv:tv-material:1.0.1`（TV Material3 `Card` / `Button` / `TabRow` / `Surface`）+ Compose `focusRestorer`，单 Activity 路由栈统一管理返回与焦点；不再使用自研 View 焦点引擎
+- **Compose for TV 架构**：UI 全量基于 `androidx.tv:tv-material:1.0.1`（TV Material3 `Card` / `Button` / `Surface`）+ Compose `focusRestorer`，单 Activity 路由栈统一管理返回与焦点；不再使用自研 View 焦点引擎。顶部导航为自绘组件（显式左右焦点映射 + 深色聚焦底 + 白描边白字），避免 `TabRow` 默认 PillIndicator 在聚焦时变成白底白字
 - **32 位 Android TV 兼容**：`minSdk 21`，`abiFilters = armeabi-v7a`，仅含 Compose 图形路径库自带的 7 KB `lib/armeabi-v7a/libandroidx.graphics.path.so`，无 64 位独占 native 库，声明 `LEANBACK_LAUNCHER` 与 `android.software.leanback`
 - **统一遥控器焦点规范**：`TvFocus` 为所有卡片/按钮/导航项/输入框/选集/设置项提供一致的 3dp 白色描边 + 红色辉光 + 1.08 倍放大 + 容器色抬升；每页进入自动聚焦首个交互项，横向行与网格用 `focusRestorer()` 记忆焦点，从详情/设置返回时恢复离开前的焦点；Compose `Dialog` 独立窗口天然锁定弹窗焦点
 - **Apple TV / Netflix 风格 UI**：全屏 Hero 轮播（← → 切换、OK 进详情）、2:3 高清海报行、排名徽章、详情页高清横幅与海报、高清剧照画廊（原图全屏查看，左右键切换）、演员表、播放线路与选集、相似推荐
@@ -54,11 +54,16 @@ Koreplay uses Trakt but is not endorsed or certified by Trakt.
 | `type=0` CMS JSON | 最常见的 TVBox 源，`api.php/provide/vod` 类接口 | ✅ 分类 / 列表 / 搜索 / 详情 / 播放地址 |
 | `type=1` CMS XML | 老式苹果 CMS XML 接口 | ✅ 基础字段与播放地址 |
 | 直接填 API 地址 | 单个 `provide/vod` 或带 `ac=` 的地址 | ✅ 作为单站点导入 |
-| `type=3` spider（猫源 / js / jar / py 源） | 需要 JS 或 Python 脚本运行时执行 spider | ⚠️ 配置可导入、站点可展示并标注「需脚本运行时」，但当前 32 位纯 Kotlin 版本不执行脚本 |
+| `type=3` catvod dex spider（`csp_*Guard`） | 订阅根 `spider` 字段指向的加固 dex 包（内含 `classes.dex` 与 `assets/wexguard_v7.so`） | ✅ 实验性脚本运行时：分类 / 列表 / 搜索已可用；详情页兜底，播放地址受宿主能力限制 |
+| `type=3` 其他 spider（js / jar / py） | 需 QuickJS / Rhino / Python 运行时 | ⚠️ 可导入并列出，当前不执行脚本 |
 
-> 说明：猫源与 py 源大多以 `type=3` + `ext`（`.js` / `.jar` / `.py`）形式提供，必须靠 QuickJS/Rhino/Python 运行时执行。为保持 32 位兼容与「无 native so」，本版本不引入脚本引擎；订阅中这类站点会被识别并列出，但不会加载内容。后续若引入 `armeabi-v7a` 版脚本运行时可平滑补齐。
+**实验性脚本运行时（默认关闭）**：在「设置 → 脚本运行时」显式开启后，应用会下载订阅 `spider` 字段指定的 dex 包，按订阅自带的 `;md5;` 校验、以只读权限落到 `cacheDir`，再用 `DexClassLoader` 加载并反射调用 catvod 标准接口（`homeContent` / `categoryContent` / `searchContent` / `detailContent` / `playerContent`）。宿主提供 `com.github.catvod.crawler.Spider` 基类；32 位设备加载包内 `wexguard_v7.so`，不需要额外引入 native 库。
 
-配置入口：**设置 → 内容源订阅 → 添加订阅地址**，支持添加/删除/单条刷新/全部刷新；**设置 → 当前内容源** 可切换已导入的可用站点。也支持外部链接直接导入：`am start -n com.timetv/.ui.MainActivity -d <订阅地址>`（便于后续手机扫码回填）。
+> ⚠️ **安全提示**：开启后等于**下载并执行订阅方下发的 dex 与 native so**（任意代码执行），只应在信任该订阅时开启。包按订阅自带 md5 校验，但 md5 只防传输篡改、不验证发布者身份。
+
+> 已知限制：加固 spider 的 `detailContent` 在缺少宿主本地代理能力时可能返回空，此时详情页回退为列表项信息（海报/标题/片单），暂无选集与播放地址；`type=3` 的 js/py 类源仍需相应脚本引擎。
+
+配置入口：**设置 → 内容源订阅 → 添加订阅地址**，支持添加/删除/单条刷新/全部刷新；**设置 → 当前内容源** 可切换已导入的可用站点；**设置 → 脚本运行时** 控制 dex spider 加载。也支持外部链接直接导入：`am start -n com.timetv/.ui.MainActivity -d <订阅地址>`（便于后续手机扫码回填）。
 
 ### 构建
 ```bash
@@ -74,8 +79,8 @@ cd android-tv
 ### 遥控器操作
 | 按键 | 行为 |
 | --- | --- |
-| 方向键 | 在顶部导航、Hero、海报行、设置项、弹窗选项之间移动焦点；聚焦项统一白色描边 + 放大 + 辉光 |
-| OK / 确认 | 顶部导航按 OK 才切换页面；打开详情 / 播放 / 唤起输入框输入法 |
+| 方向键 | 在顶部导航、Hero、海报行、设置项、弹窗选项之间移动焦点；聚焦项统一白色描边 + 放大 + 辉光。顶部导航显式声明左右焦点映射，任何盒子上都能用 ← → 切换菜单 |
+| OK / 确认 | 顶部导航按 OK 才切换页面（左右键只移动焦点）；打开详情 / 播放 / 唤起输入框输入法 |
 | 返回 | 关闭弹层或返回上一页；首页连按两次退出 |
 | 首页 ← → | Hero 轮播切换精选；海报行左右浏览 |
 | 输入弹窗 方向键下 | 从输入框移到「保存 / 取消」按钮行 |
@@ -86,7 +91,8 @@ cd android-tv
 
 1. 打开应用后进入「设置 → 内容源订阅 → 添加订阅地址」，填入订阅配置地址或单个 API 地址
 2. 应用拉取并解析配置，列出可加载站点；在「当前内容源」中选择一个
-3. 返回首页即自动加载该站点的分类与影片，详情页可选集并直接播放
+3. 若选中的是脚本类源，先在「设置 → 脚本运行时」开启实验性脚本运行时（默认关闭）
+4. 返回首页即自动加载该站点的分类与影片，详情页可选集并直接播放
 4. （可选）「设置 → TMDB API Key」填写自己的 v3 Key（32 位十六进制），用于补充海报与剧照；应用不会在启动时自动弹出该弹窗
 
 编辑器支持掩码显示/隐藏与清除；设置页以 `••••••••abcd` 显示 Key。也支持通过 `local.properties` 的 `TMDB_API_KEY` 在构建期注入（用户填写的值优先）。
@@ -94,6 +100,6 @@ cd android-tv
 ### 后续优化
 
 - 手机扫码输入：在输入弹窗增加二维码入口，手机扫码后在网页填写并回填到 TV，减少遥控器输入长 URL / Key 的成本（`TvInputDialog` 已预留回填入口）
-- 脚本运行时：补齐 `type=3` 猫源 / py 源的 spider 执行能力
+- 脚本运行时：补齐加固 spider 的本地代理协议，让 `detailContent` / `playerContent` 能返回选集与播放地址；以及 `type=3` 的 js / py 类源脚本引擎
 
 > 合规说明：本项目仅使用用户自行配置的源与可选的 TMDB 元数据/图片，不托管、不内置、不提供任何视频内容。

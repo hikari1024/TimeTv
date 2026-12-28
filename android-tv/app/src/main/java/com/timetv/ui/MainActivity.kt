@@ -76,7 +76,7 @@ class AppRouter(
                 notifySourcesChanged()
                 val usable = sites.count { it.supported }
                 toast(if (usable > 0) "已导入 $usable 个可加载站点 / 共 ${sites.size} 个"
-                else "已导入 ${sites.size} 个站点，均为脚本类源（需脚本运行时）")
+                else "已导入 ${sites.size} 个脚本类站点，请在「设置 → 脚本运行时」开启后再加载")
             },
             onError = { e -> toast("订阅导入失败：${e.message}") }
         )
